@@ -1,0 +1,53 @@
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Private company data
+private/
+data/
+Avonbrook/
+backups/
+exports/
+reports/
+*.zip
+*.db
+*.db-*
+*.sqlite*
+
+# Source documents and generated reports
+*.pdf
+*.docx
+*.xlsx
+*.xls
+*.csv
+*.eml
+*.edi
+*.ics
+auditforge-case*.md
+auditforge-investigation*.md
+
+# Images and recordings
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.mp4
+
+# Python
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+.coverage
+
+# IDE and operating system
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log

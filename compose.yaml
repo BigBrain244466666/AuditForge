@@ -1,0 +1,25 @@
+services:
+  auditforge:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      AUDITFORGE_DATA: /data/fabieworks.zip
+      AUDITFORGE_STATE: /app/private
+      AUDITFORGE_ADMIN_PASSWORD: ${AUDITFORGE_ADMIN_PASSWORD:-local-admin}
+      AUDITFORGE_CLIENT_PASSWORD: ${AUDITFORGE_CLIENT_PASSWORD:-local-client}
+      AUDITFORGE_SECRET: ${AUDITFORGE_SECRET:-}
+      AUDITFORGE_PRODUCTION: ${AUDITFORGE_PRODUCTION:-0}
+      AUDITFORGE_PUBLIC_URL: ${AUDITFORGE_PUBLIC_URL:-}
+      AUDITFORGE_ALLOW_AI: ${AUDITFORGE_ALLOW_AI:-0}
+      SPUR_API_KEY: ${SPUR_API_KEY:-}
+      SPUR_MODEL: ${SPUR_MODEL:-}
+      SPUR_VISION_MODEL: ${SPUR_VISION_MODEL:-}
+      SPUR_VISION_API_KEY: ${SPUR_VISION_API_KEY:-}
+      SPUR_FALLBACK_MODEL: ${SPUR_FALLBACK_MODEL:-}
+      SPUR_FALLBACK_API_KEY: ${SPUR_FALLBACK_API_KEY:-}
+    volumes:
+      - ./data/fabieworks.zip:/data/fabieworks.zip:ro
+      - auditforge_private:/app/private
+volumes:
+  auditforge_private:
