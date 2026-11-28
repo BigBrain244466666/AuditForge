@@ -28,6 +28,10 @@ def cases(a):
         if re.fullmatch(r'CC-\d{2}-\d+',n['id']):results.append({'id':n['id'],'label':n['label'],'kind':'complaint'})
     for f in a['findings']:
         if f['check']=='supplier' and 'certificate' in f['message'].lower() and 'expiry' in f['message'].lower():results.append({'id':'supplier:'+f['subject'],'label':f['message'].split(':')[0]+' · certificate status','kind':'certificate'})
+    for cid in sorted(a.get('event_ledgers',{})):
+        results.append({'id':'ledger:'+cid,'label':cid+' · event ledger','kind':'ledger'})
+    for f in a['findings']:
+        results.append({'id':'finding:'+f['id'],'label':f['subject']+' · '+f['title'],'kind':'finding'})
     return results
 
 class Case:
@@ -143,6 +147,8 @@ def supplier(a,subject,asof):
     return c.result()
 
 def reconstruct(a,subject,asof):
+    if subject.startswith('ledger:'):return ledger_case(a,subject,asof)
+    if subject.startswith('finding:'):return finding_case(a,subject,asof)
     if subject.startswith('supplier:'):return supplier(a,subject,asof)
     return complaint(a,subject,asof)
 
@@ -160,3 +166,35 @@ def trace(graph,subject,depth=3):
             if v in seen or len(out)>=60:continue
             seen.add(v); p=path+[{'from':u,'to':v,'relation':e['relation'],'confidence':e['confidence'],'direction':direction,'evidence':e['evidence'][:2]}];out.append({'target':v,'kind':ns.get(v,{}).get('kind','record'),'label':ns.get(v,{}).get('label',v),'hops':len(p),'path':p});q.append((v,p))
     return out
+
+
+def finding_case(a,subject,asof):
+    c=Case(subject,asof)
+    f=next((f for f in a['findings'] if f['id']==subject.removeprefix('finding:')),None)
+    if not f:return c.result()
+    c.facts.append({'label':'Finding subject','value':f['subject'],'detail':f['title']+' · '+f['clause'],'evidence':f['evidence'][:5]})
+    c.flag(f['title'],f['message'],f['evidence'],'candidate')
+    seen=set()
+    matching_deadlines=[x for x in a.get('deadlines',[]) if x['subject'].split(' / ')[0].casefold()==f['subject'].split(' / ')[0].casefold()]
+    deadline_mentions={(e['doc'],e['location'],str(x['due'])) for x in matching_deadlines for e in x['evidence']}
+    docs={d['id']:d for d in eligible(a)}
+    for e in f['evidence']:
+        d=docs.get(e['doc']);b=next((b for b in d['blocks'] if b['location']==e['location']),None) if d else None
+        if not b:continue
+        for when in sorted(set(iso_dates(b['text']))):
+            marker=(e['doc'],e['location'],when)
+            if marker in seen or (e['doc'],e['location'],str(when)) in deadline_mentions or len(c.events)>=40:continue
+            seen.add(marker);c.event(when,'Date mentioned in '+e['file'],[e],'date mention','Date meaning requires source review; not necessarily the occurrence date.')
+    for deadline in matching_deadlines:
+        c.event(dt(deadline['due']),'Recorded deadline: '+deadline['subject'],deadline['evidence'],'deadline','Recorded obligation; completion not established.')
+    c.actions=[f['action'],'Check applicable original records and reconcile contradictions.','Assign an owner and target date; retain actual implementation and effectiveness evidence for reviewer approval.']
+    r=c.result();r['title']=f['subject'];r['notice']='General finding investigation: source-bound date mentions and supported rules, not an inferred sequence of causes. Review original records and applicable scope.'
+    return r
+
+
+def ledger_case(a,subject,asof):
+    c=Case(subject,asof);cid=subject.removeprefix('ledger:');c.events=list(a.get('event_ledgers',{}).get(cid,[]))
+    for f in a['findings']:
+        if f['subject'].startswith(cid+' / ') and f['check']=='process':c.flag(f['title'],f['message'],f['evidence'],'candidate')
+    c.actions=['Verify original event records and confirm matching case, entity and scope.','Resolve missing evidence and contradictory dates; do not infer completion or root cause.','Record proposed actions and submit actual corrective evidence for review.']
+    r=c.result();r['notice']='General event ledger reconstruction. Dates and event types are declared in supplied records; no independently verified cause or completion.';return r

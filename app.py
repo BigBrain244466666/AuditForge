@@ -35,13 +35,18 @@ def save(kind,id,body,actor,action):
         c.execute('INSERT OR REPLACE INTO records VALUES(?,?,?)',(kind,id,json.dumps(body,ensure_ascii=False)));c.execute('INSERT INTO events(at,actor,action,target) VALUES(?,?,?,?)',(utc(),actor,action,id))
 def log(actor,action,target):
     with db_lock,db() as c:c.execute('INSERT INTO events(at,actor,action,target) VALUES(?,?,?,?)',(utc(),actor,action,target))
+def workspace_key():
+    return hashlib.sha256(str(STORE).encode()).hexdigest()[:16]
+def cookie_name():return 'af_session_'+workspace_key()
+def company_name():return os.getenv('AUDITFORGE_COMPANY','Avonbrook Precision Works')[:100]
+def synthetic_workspace():return 'synthetic' in company_name().casefold() or 'demo only' in company_name().casefold()
 def token(role):
-    payload=f'{role}.{int(time.time())+43200}.{secrets.token_hex(10)}';return payload+'.'+hmac.new(SECRET.encode(),payload.encode(),'sha256').hexdigest()
+    payload=f'{role}.{int(time.time())+43200}.{secrets.token_hex(10)}';return payload+'.'+hmac.new(SECRET.encode(),(workspace_key()+'.'+payload).encode(),'sha256').hexdigest()
 def role_for(request):
-    t=request.cookies.get('af_session','');parts=t.split('.')
+    t=request.cookies.get(cookie_name(),'');parts=t.split('.')
     if len(parts)!=4:return None
     try:
-        p='.'.join(parts[:3]);return parts[0] if parts[0] in ('admin','client') and int(parts[1])>time.time() and hmac.compare_digest(parts[3],hmac.new(SECRET.encode(),p.encode(),'sha256').hexdigest()) else None
+        p='.'.join(parts[:3]);return parts[0] if parts[0] in ('admin','client') and int(parts[1])>time.time() and hmac.compare_digest(parts[3],hmac.new(SECRET.encode(),(workspace_key()+'.'+p).encode(),'sha256').hexdigest()) else None
     except ValueError:return None
 @app.middleware('http')
 async def protect(request:Request,call_next):
@@ -68,20 +73,34 @@ def login(v:Login,request:Request,response:Response):
         ok=v.role in ('admin','client') and secrets.compare_digest(v.password,ADMIN if v.role=='admin' else CLIENT)
         if not ok:rec.append(now);raise HTTPException(401,'Invalid credentials')
         failed.pop(ip,None)
-    response.set_cookie('af_session',token(v.role),httponly=True,samesite='strict',secure=PROD,max_age=43200);log(v.role,'login','session');return {'role':v.role}
+    response.set_cookie(cookie_name(),token(v.role),httponly=True,samesite='strict',secure=PROD,max_age=43200);log(v.role,'login','session');return {'role':v.role}
 @app.post('/api/logout')
-def logout(response:Response):response.delete_cookie('af_session');return {'ok':True}
+def logout(response:Response):response.delete_cookie(cookie_name());return {'ok':True}
 @app.get('/api/session')
-def session(request:Request):return {'role':request.state.role,'production':PROD,'ai_configured':configured(),'vision_configured':configured() and bool(os.getenv('SPUR_VISION_MODEL'))}
+def session(request:Request):return {'role':request.state.role,'production':PROD,'company':company_name(),'workspace':workspace_key(),'synthetic':synthetic_workspace(),'ai_configured':configured(),'vision_configured':configured() and bool(os.getenv('SPUR_VISION_MODEL'))}
 @app.get('/')
 def home():return FileResponse(BASE/'static/index.html')
 def admin(request):
     if request.state.role!='admin':raise HTTPException(403,'Reviewer permission required')
 def datecheck(as_of):
     if not date(2000,1,1)<=as_of<=date(2100,1,1):raise HTTPException(400,'Invalid assessment date')
+def incoming_id(name):return hashlib.sha256(('Avonbrook/Updates/'+name).encode()).hexdigest()[:16]
+def lifecycle_records():return get('evidence_lifecycle')
+def inactive_ids():return {k for k,v in lifecycle_records().items() if v.get('state')!='active'}
+def imported_catalog():
+    # The base archive, website records and generated transcriptions are not mutable imports.
+    meta=lifecycle_records(); result={}
+    for id,d in get('upload').items():
+        result[id]={'id':id,'name':d['name'],'kind':'text','uploaded_at':d.get('uploaded_at')}
+    folder=STORE/'incoming'
+    if folder.exists():
+        for p in sorted(folder.iterdir()):
+            if p.is_file() and re.fullmatch(r'[0-9a-f]{12}__.+',p.name) and not p.name.endswith('.tmp'):
+                id=incoming_id(p.name);result[id]={'id':id,'name':p.name,'kind':'binary'}
+    return {k:{**d,'state':'active',**meta.get(k,{})} for k,d in result.items()}
 def effective_data():
     """Preserve the supplied archive. Rebuild an internal combined copy only when additions exist."""
-    files=STORE/'incoming'; items=sorted(p for p in files.iterdir() if p.is_file()) if files.exists() else []
+    files=STORE/'incoming'; inactive=inactive_ids();items=sorted(p for p in files.iterdir() if p.is_file() and not p.name.endswith('.tmp') and incoming_id(p.name) not in inactive) if files.exists() else []
     if not items:return DATA
     dest=STORE/'combined.zip'; stamp=hashlib.sha256(str([(str(DATA),DATA.stat().st_mtime_ns)]+[(p.name,p.stat().st_mtime_ns) for p in items]).encode()).hexdigest(); stampfile=STORE/'combined.sha'
     if not dest.exists() or not stampfile.exists() or stampfile.read_text()!=stamp:
@@ -99,24 +118,29 @@ def current(as_of=date(2026,11,27)):
     with lock:
         path=effective_data();k=(str(as_of),path.stat().st_mtime_ns)
         if k not in cache:
-            cache.clear(); web=unique_web(list(get('web').values())); extra=list(get('upload').values()); scanned=list(get('vision').values());reviews=get('scan_review'); rejected=[{**d,'status':'vision_rejected'} for d in scanned if scan_state(d,reviews).get('state')=='rejected']; accepted=[d for d in scanned if scan_state(d,reviews).get('state')!='rejected'];cache[k]=build(path,as_of,web,accepted,extra);cache[k]['documents'].extend(rejected)
+            cache.clear(); web=unique_web(list(get('web').values())); inactive=inactive_ids();extra=[d for d in get('upload').values() if d['id'] not in inactive]; scanned=[d for d in get('vision').values() if d.get('original_id') not in inactive];reviews=get('scan_review'); rejected=[{**d,'status':'vision_rejected'} for d in scanned if scan_state(d,reviews).get('state')=='rejected']; accepted=[d for d in scanned if scan_state(d,reviews).get('state')!='rejected'];cache[k]=build(path,as_of,web,accepted,extra);cache[k]['documents'].extend(rejected)
         return cache[k]
+def review_matches(r,f):
+    return not r.get('invalidated_at') and r.get('fingerprint') in (f['fingerprint'],f.get('legacy_fingerprint',f['fingerprint']))
+def evidence_stamp(d):
+    return hashlib.sha256(json.dumps([d.get('sha'),d['status'],d['blocks']],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
 def decorate(a):
     reviews=get('review'); scan_reviews=get('scan_review'); docs={d['id']:d for d in a['documents']}; fs=[]
     for f in a['findings']:
-        r=reviews.get(f['id'],{});valid=r.get('fingerprint')==f['fingerprint'];d=docs.get(r.get('evidence_id'))
+        r=reviews.get(f['id'],{});valid=review_matches(r,f);d=docs.get(r.get('evidence_id'))
         if r.get('state') in ('submitted','closed') and (not d or d['status'] in ('restricted','vision_rejected') or (d.get('source_type')=='ai_transcription' and scan_state(d,scan_reviews).get('state')!='verified')):valid=False
+        if d and r.get('evidence_stamp') and r['evidence_stamp']!=evidence_stamp(d):valid=False
         fs.append({**f,'review_state':r.get('state','open') if valid else 'open','review':r if valid else None})
     return fs
 @app.get('/api/assessment')
 def assessment(as_of:date=date(2026,11,27)):
     a=current(as_of);fs=decorate(a);rs=get('clause');clauses=[]
     for c in a['clauses']:
-        active=[f for f in fs if f['id'] in c['findings'] and f['review_state']!='closed'];stamp=hashlib.sha256(json.dumps([c['evidence'],[(f['id'],f['review_state'],f['fingerprint']) for f in fs if f['id'] in c['findings']]],sort_keys=True).encode()).hexdigest();r=rs.get(c['clause'],{});valid=r.get('stamp')==stamp
+        active=[f for f in fs if f['id'] in c['findings'] and f['review_state']!='closed'];stamp=hashlib.sha256(json.dumps([c['evidence'],[(f['id'],f['review_state'],f['fingerprint']) for f in fs if f['id'] in c['findings']]],sort_keys=True).encode()).hexdigest();r=rs.get(c['clause'],{});legacy=hashlib.sha256(json.dumps([c['evidence'],[(f['id'],f['review_state'],f.get('legacy_fingerprint',f['fingerprint'])) for f in fs if f['id'] in c['findings']]],sort_keys=True).encode()).hexdigest();valid=not r.get('invalidated_at') and r.get('stamp') in (stamp,legacy)
         clauses.append({**c,'active':len(active),'stamp':stamp,'review':r if valid else None,'display_status':r['state'] if valid else c['status']})
     docs=[{**{k:v for k,v in d.items() if k!='blocks'},'block_count':len(d['blocks'])} for d in a['documents'] if d['status']!='restricted']; counts={}
     for d in a['documents']:counts[d['status']]=counts.get(d['status'],0)+1
-    return {'as_of':a['as_of'],'documents':docs,'counts':counts,'findings':fs,'clauses':clauses,'errors':a['errors'],'graph_counts':{'nodes':len(a['graph']['nodes']),'edges':len(a['graph']['edges'])},'mappings':a['mappings'],'ai_configured':configured(),'cases':cases(a),'scan_reviews':scan_summary(a)}
+    return {'as_of':a['as_of'],'documents':docs,'counts':counts,'findings':fs,'clauses':clauses,'errors':a['errors'],'graph_counts':{'nodes':len(a['graph']['nodes']),'edges':len(a['graph']['edges'])},'mappings':a['mappings'],'ai_configured':configured(),'cases':cases(a),'scan_reviews':scan_summary(a),'version':'4.1'}
 @app.get('/api/evidence/{id}')
 def evidence(id:str,as_of:date=date(2026,11,27)):
     d=next((d for d in current(as_of)['documents'] if d['id']==id and d['status']!='restricted'),None)
@@ -144,38 +168,49 @@ def plan(v:Plan):
 class Review(BaseModel):state:str;note:str=Field(min_length=3,max_length=4000);evidence_id:str|None=None;as_of:date=date(2026,11,27)
 @app.post('/api/review/{id}')
 def review(id:str,v:Review,request:Request):
-    f=next((f for f in current(v.as_of)['findings'] if f['id']==id),None)
-    if not f:raise HTTPException(404,'Finding not found')
-    if v.state not in ('in_progress','submitted','closed','open'):raise HTTPException(400,'Invalid state')
-    if v.state in ('closed','open'):admin(request)
-    existing=get('review').get(id,{})
-    if request.state.role!='admin' and existing.get('state')=='closed' and existing.get('fingerprint')==f['fingerprint']:raise HTTPException(403,'Only a reviewer can reopen a closed finding')
-    if v.state in ('submitted','closed'):
-        if not v.evidence_id:raise HTTPException(400,'Attach reviewed evidence')
-        d=evidence(v.evidence_id,v.as_of)
-        if d.get('source_type')=='ai_transcription' and scan_state(d).get('state')!='verified':raise HTTPException(400,'Reviewer must verify the transcription against the original before using it for closure')
-        if d['status'] in ('duplicate','error','empty','unsupported','vision_needed','vision_rejected') or d.get('source_type')=='website':raise HTTPException(400,'Select accessible supporting evidence, not a website claim or unprocessed record')
-    if v.state=='closed':
-        old=get('review').get(id,{})
-        if old.get('state')!='submitted' or old.get('fingerprint')!=f['fingerprint'] or old.get('evidence_id')!=v.evidence_id:raise HTTPException(409,'Submit this evidence for review before closure')
-    body={'state':v.state,'note':v.note,'evidence_id':v.evidence_id,'fingerprint':f['fingerprint'],'actor':request.state.role,'at':utc()};save('review',id,body,request.state.role,'finding_'+v.state);return body
+    with lock:
+        f=next((f for f in current(v.as_of)['findings'] if f['id']==id),None)
+        if not f:raise HTTPException(404,'Finding not found')
+        if v.state not in ('in_progress','submitted','closed','open'):raise HTTPException(400,'Invalid state')
+        if v.state in ('closed','open'):admin(request)
+        existing=get('review').get(id,{})
+        if request.state.role!='admin' and existing.get('state')=='closed' and review_matches(existing,f):raise HTTPException(403,'Only a reviewer can reopen a closed finding')
+        if v.state in ('submitted','closed'):
+            if not v.evidence_id:raise HTTPException(400,'Attach reviewed evidence')
+            d=evidence(v.evidence_id,v.as_of)
+            if d.get('source_type')=='ai_transcription' and scan_state(d).get('state')!='verified':raise HTTPException(400,'Reviewer must verify the transcription against the original before using it for closure')
+            if d['status'] in ('duplicate','error','empty','unsupported','vision_needed','vision_rejected') or d.get('source_type')=='website':raise HTTPException(400,'Select accessible supporting evidence, not a website claim or unprocessed record')
+        if v.state=='closed':
+            old=get('review').get(id,{})
+            if old.get('state')!='submitted' or not review_matches(old,f) or old.get('evidence_id')!=v.evidence_id or (old.get('evidence_stamp') and old['evidence_stamp']!=evidence_stamp(d)):raise HTTPException(409,'Submit this evidence for review before closure')
+        body={'state':v.state,'note':v.note,'evidence_id':v.evidence_id,'fingerprint':f['fingerprint'],'evidence_stamp':evidence_stamp(d) if v.state in ('submitted','closed') else None,'supporting_ids':sorted({e['doc'] for e in f['evidence']}),'actor':request.state.role,'at':utc()};body['subject']=f['subject'];save('review',id,body,request.state.role,'finding_'+v.state);return body
 @app.post('/api/clause/{id}')
 def clause_review(id:str,v:Review,request:Request):
-    admin(request);c=next((c for c in assessment(v.as_of)['clauses'] if c['clause']==id),None)
-    if not c:raise HTTPException(404,'Clause not found')
-    if v.state not in ('reviewed_supported','reviewed_partial','reviewed_missing','not_applicable'):raise HTTPException(400,'Invalid state')
-    if v.state=='reviewed_supported' and c['active']:raise HTTPException(409,'Resolve active findings before marking supported')
-    if v.state=='reviewed_supported' and not c['evidence']:raise HTTPException(400,'No evidence located')
-    body={'state':v.state,'note':v.note,'stamp':c['stamp'],'actor':request.state.role,'at':utc()};save('clause',id,body,request.state.role,'clause_review');return body
-class Upload(BaseModel):name:str=Field(max_length=160);text:str=Field(min_length=5,max_length=60000)
+    with lock:
+        admin(request);c=next((c for c in assessment(v.as_of)['clauses'] if c['clause']==id),None)
+        if not c:raise HTTPException(404,'Clause not found')
+        if v.state not in ('reviewed_supported','reviewed_partial','reviewed_missing','not_applicable'):raise HTTPException(400,'Invalid state')
+        if v.state=='reviewed_supported' and c['active']:raise HTTPException(409,'Resolve active findings before marking supported')
+        if v.state=='reviewed_supported' and not c['evidence']:raise HTTPException(400,'No evidence located')
+        body={'state':v.state,'note':v.note,'stamp':c['stamp'],'actor':request.state.role,'at':utc()};save('clause',id,body,request.state.role,'clause_review');return body
+class Upload(BaseModel):name:str=Field(max_length=160);text:str=Field(min_length=5,max_length=60000);workspace:str|None=None
+def check_workspace(value):
+    if value is not None and value!=workspace_key():raise HTTPException(409,'Workspace changed. Reload before uploading.')
 @app.post('/api/upload')
 def upload(v:Upload,request:Request):
+    check_workspace(v.workspace)
     name=PurePosixPath(v.name.replace('\\','/')).name
     if 'DO_NOT_SHARE' in name.upper() or not name:raise HTTPException(400,'Restricted or invalid name')
-    id=hashlib.sha256((name+'\0'+v.text).encode()).hexdigest()[:16];body={'id':id,'name':name,'path':'Updates/'+name,'status':'indexed','source_type':'user_submission','blocks':[{'location':f'paragraph {i+1}','text':t[:6000]} for i,t in enumerate(v.text.splitlines()) if t.strip()],'uploaded_at':utc()};save('upload',id,body,request.state.role,'evidence_uploaded');cache.clear();return {'id':id}
-class BinaryUpload(BaseModel):name:str=Field(min_length=1,max_length=180);content:str=Field(min_length=4,max_length=21000000)
+    id=hashlib.sha256((name+'\0'+v.text).encode()).hexdigest()[:16];body={'id':id,'name':name,'path':'Updates/'+name,'status':'indexed','source_type':'user_submission','blocks':[{'location':f'paragraph {i+1}','text':t[:6000]} for i,t in enumerate(v.text.splitlines()) if t.strip()],'uploaded_at':utc()}
+    with lock:
+        if id in inactive_ids():raise HTTPException(409,'This exact record is archived. Ask a reviewer to restore it.')
+        if id not in get('upload'):save('upload',id,body,request.state.role,'evidence_uploaded')
+        cache.clear()
+    return {'id':id}
+class BinaryUpload(BaseModel):name:str=Field(min_length=1,max_length=180);content:str=Field(min_length=4,max_length=21000000);workspace:str|None=None
 @app.post('/api/import')
 def import_record(v:BinaryUpload,request:Request):
+    check_workspace(v.workspace)
     name=PurePosixPath(v.name.replace('\\','/')).name
     if not name or 'DO_NOT_SHARE' in name.upper() or not re.fullmatch(r'[\w .()&+-]+',name):raise HTTPException(400,'Invalid or restricted filename')
     ext=Path(name).suffix.lower()
@@ -197,11 +232,69 @@ def import_record(v:BinaryUpload,request:Request):
         except Exception:raise HTTPException(400,'Invalid or excessive image')
     digest=hashlib.sha256(raw).hexdigest();folder=STORE/'incoming';folder.mkdir(exist_ok=True);target=folder/(digest[:12]+'__'+name)
     with lock:
+        if incoming_id(target.name) in inactive_ids():raise HTTPException(409,'This exact file is archived. Ask a reviewer to restore it.')
         files=list(folder.iterdir())
         if not target.exists() and (len(files)>=40 or sum(p.stat().st_size for p in files)+len(raw)>100_000_000):raise HTTPException(400,'Private import limit reached')
         tmp=target.with_suffix(target.suffix+'.tmp');tmp.write_bytes(raw);tmp.replace(target);cache.clear()
     log(request.state.role,'binary_evidence_import',name)
     return {'id':hashlib.sha256(('Avonbrook/Updates/'+target.name).encode()).hexdigest()[:16],'name':name,'notice':'Imported for reassessment; records may conflict and still require review.'}
+class LifecycleEdit(BaseModel):
+    action:str;reason:str=Field(min_length=8,max_length=2000);replacement_id:str|None=None
+    expected_revision:int=Field(default=0,ge=0);as_of:date=date(2026,11,27);workspace:str|None=None
+@app.get('/api/evidence-lifecycle')
+def evidence_lifecycle(request:Request):
+    admin(request)
+    return {'records':list(imported_catalog().values()),'history':sorted(get('lifecycle_history').values(),key=lambda x:x['at'],reverse=True)[:100]}
+@app.get('/api/evidence-lifecycle/{id}/original')
+def archived_original(id:str,request:Request):
+    admin(request)
+    with lock:
+        d=imported_catalog().get(id)
+        if not d:raise HTTPException(404,'Imported record not found')
+        if d['kind']=='binary':raw=(STORE/'incoming'/d['name']).read_bytes();name=d['name']
+        else:
+            raw='\n'.join(b['text'] for b in get('upload')[id]['blocks']).encode('utf-8');name='saved-text-'+d['name']+'.txt'
+        return Response(raw,media_type='application/octet-stream',headers={'Content-Disposition':f'attachment; filename="{re.sub(r"[^A-Za-z0-9._-]","_",name)}"'})
+@app.post('/api/evidence-lifecycle/{id}')
+def edit_lifecycle(id:str,v:LifecycleEdit,request:Request):
+    admin(request);check_workspace(v.workspace);datecheck(v.as_of)
+    if not v.reason.strip() or len(v.reason.strip())<8:raise HTTPException(400,'Provide a meaningful reason.')
+    if v.action not in ('archive','restore','supersede'):raise HTTPException(400,'Invalid lifecycle action')
+    with lock:
+        catalog=imported_catalog();old=catalog.get(id)
+        if not old:raise HTTPException(404,'Only submitted or imported evidence can be managed. Base dataset is immutable.')
+        if old.get('revision',0)!=v.expected_revision:raise HTTPException(409,'Record changed elsewhere. Reload.')
+        if v.action=='restore':
+            if old['state']=='active':raise HTTPException(409,'Already active')
+            state='active'
+        else:
+            if old['state']!='active':raise HTTPException(409,'Only active evidence can be archived or superseded')
+            state='superseded' if v.action=='supersede' else 'archived'
+        replacement=None
+        if v.action=='supersede':
+            replacement=catalog.get(v.replacement_id)
+            if not replacement or replacement['id']==id or replacement['state']!='active':raise HTTPException(400,'Select a different active imported replacement record.')
+            candidate=evidence(replacement['id'],v.as_of)
+            if candidate['status'] not in ('indexed','vision_extracted'):raise HTTPException(400,'Replacement must be indexed and reviewable.')
+        a=current(v.as_of);affected={id}|{d['id'] for d in a['documents'] if d.get('original_id')==id}
+        # Keep old review metadata, but require fresh review after archive/supersession. Restoring does not revive invalidated approvals.
+        related={f['id'] for f in a['findings'] if any(e['doc'] in affected for e in f['evidence'])}
+        # Across assessment dates, the stored approval may cite a now-undetected finding. Conservatively invalidate all stored clause decisions.
+        at=utc();body={'state':state,'revision':old.get('revision',0)+1,'reason':v.reason.strip(),'at':at,'replacement_id':replacement['id'] if replacement else None}
+        hist={'id':id,'name':old['name'],'action':v.action,'from':old['state'],**body,'replacement_name':replacement['name'] if replacement else None,'actor':request.state.role}
+        with db_lock,db() as conn:
+            def put(kind,key,value):conn.execute('INSERT OR REPLACE INTO records VALUES(?,?,?)',(kind,key,json.dumps(value,ensure_ascii=False)))
+            def event(action,target):conn.execute('INSERT INTO events(at,actor,action,target) VALUES(?,?,?,?)',(at,request.state.role,action,target))
+            put('evidence_lifecycle',id,body);put('lifecycle_history',secrets.token_hex(12),hist);event('evidence_'+v.action,id)
+            if v.action!='restore':
+                for row in conn.execute("SELECT kind,id,body FROM records WHERE kind IN ('review','clause')").fetchall():
+                    record=json.loads(row['body'])
+                    if row['kind']=='clause' or row['id'] in related or record.get('evidence_id') in affected or affected.intersection(record.get('supporting_ids',[])) or ('supporting_ids' not in record and row['id'] not in {f['id'] for f in a['findings']}):
+                        if not record.get('invalidated_at'):
+                            record.update(invalidated_at=at,invalidation_reason='Evidence lifecycle change: '+old['name']);put(row['kind'],row['id'],record);event('review_invalidated',row['id'])
+        cache.clear()
+        return hist
+
 class Extraction(BaseModel):id:str;as_of:date=date(2026,11,27)
 @app.post('/api/extract-facts')
 def ai_facts(v:Extraction,request:Request):
@@ -217,6 +310,7 @@ class Refresh(BaseModel):use_router:bool=False
 @app.post('/api/website')
 def refresh(v:Refresh,request:Request):
     admin(request)
+    if synthetic_workspace():raise HTTPException(400,"Public company website refresh is disabled in the synthetic workspace.")
     try:docs=website(v.use_router)
     except ValueError as e:
         save('web_refresh','latest',{'at':utc(),'state':'failed','diagnostics':getattr(e,'diagnostics',[str(e)]),'pages':0},request.state.role,'website_refresh_failed')
@@ -241,7 +335,7 @@ def coach(v:Assist,request:Request):
     a=current(v.as_of);f=next((f for f in a['findings'] if f['id']==v.finding_id),None)
     ev=retrieve(a,v.question,f)
     matched=next((c for c in cases(a) if c['id'].lower() in v.question.lower() or (c['kind']=='certificate' and c['label'].split()[0].lower() in v.question.lower())),None)
-    context=reconstruct(a,matched['id'],v.as_of) if matched else None
+    context=reconstruct(a,matched['id'],v.as_of) if matched else (reconstruct(a,'finding:'+f['id'],v.as_of) if f else None)
     ev=case_evidence(context,ev)
     if v.external:
         try:r=assisted_cached(v,ev,context)
@@ -255,9 +349,14 @@ def coach(v:Assist,request:Request):
     else:text=f'For {subject}: {action}\nReview the cited records below. Confirm applicability and collect real evidence before requesting sign-off.'
     return {'text':text,'provider':'local rule/template mode','evidence':ev,'notice':'No external AI call; local evidence retrieval and draft template.','case':context}
 @app.get('/api/events')
-def events(request:Request):
-    admin(request)
-    with db() as c:return [dict(r) for r in c.execute('SELECT * FROM events ORDER BY id DESC LIMIT 300')]
+def events(request:Request,as_of:date=date(2026,11,27)):
+    admin(request);a=current(as_of);labels={d['id']:d['name'] for d in a['documents'] if d['status']!='restricted'}
+    labels.update({k:v['name'] for k,v in imported_catalog().items()});labels.update({k:v['subject'] for k,v in get('review').items() if v.get('subject')});labels.update({f['id']:f['subject'] for f in a['findings']})
+    for id,f in get('monitor').get('latest',{}).get('snapshot',{}).get('findings',{}).items():labels.setdefault(id,f['subject'])
+    for history in get('monitor_history').values():
+        for change in history['changes']:
+            labels.setdefault(change['id'],change['subject'])
+    with db() as c:return [{**dict(r),'target_label':labels.get(r['target'],r['target'])} for r in c.execute('SELECT * FROM events ORDER BY id DESC LIMIT 300')]
 @app.get('/api/report')
 def report(as_of:date=date(2026,11,27)):
     a=assessment(as_of);lines=['# AuditForge — private preparation report',f'Assessment date: {as_of}','Not certification. All automated findings require review.','## Clause assessments']
@@ -375,7 +474,14 @@ def website_history(request:Request):
 @app.get('/api/focused-paths')
 def focus(id:str,mode:str='direct',as_of:date=date(2026,11,27)):
     if mode not in ('direct','exposure','network'):raise HTTPException(400,'Invalid graph mode')
-    return focused_paths(current(as_of)['graph'],id,mode)
+    a=current(as_of)
+    if id.startswith('finding:'):
+        f=next((f for f in a['findings'] if f['id']==id.removeprefix('finding:')),None)
+        if f:
+            targets=[e['target'] for e in a['graph']['edges'] if e['source']==id]
+            target=next((x for x in targets if x.startswith('record:')),targets[0] if targets else None)
+            if target:id=target
+    return focused_paths(a['graph'],id,mode)
 
 @app.get('/api/case-pdf')
 def pdf_report(id:str,as_of:date=date(2026,11,27)):
@@ -419,3 +525,105 @@ def benchmark_records(request:Request):
 @app.get('/api/case-runtime')
 def case_runtime(id:str,as_of:date=date(2026,11,27)):
     start=time.perf_counter();c=case_detail(id,as_of);return {'seconds':round(time.perf_counter()-start,4),'events':len(c['events']),'observations':len(c['flags']),'notice':'Server reconstruction time only; excludes manual evidence verification, setup, and corrective work.'}
+
+# V4: persistent change checkpoints, general corrective workflow, and three-arm comparisons.
+from continuous import snapshot, changes
+from workflow import action_doc, RUBRICS, comparison
+monitor_lock=threading.Lock()
+
+def monitor_view(as_of):
+    a=current(as_of);now=snapshot(a,decorate(a),get('scan_review'),get('task_v4'));prior=get('monitor').get('latest');old=prior.get('snapshot') if prior else None
+    tasks=get('task_v4');due_tasks=[]
+    for f in decorate(a):
+        t=tasks.get(f['id'],{});due=t.get('due')
+        if not due or f['review_state']=='closed':continue
+        days=(date.fromisoformat(due)-as_of).days
+        if days<=30:due_tasks.append({'subject':f['subject']+' / assigned action target','due':due,'days':days,'state':'action overdue' if days<0 else 'action due','evidence':f['evidence'][:2],'ambiguous':False})
+    return {'as_of':str(as_of),'baseline':prior.get('at') if prior else None,'baseline_date':old.get('as_of') if old else None,'changes':changes(old,now),'deadlines':sorted([d for d in a.get('deadlines',[]) if d['days']<=30]+due_tasks,key=lambda x:(x['due'],x['subject'])),'claims':len(a.get('structured_claims',[])),'notice':'Compare against the last saved checkpoint. Missing findings are not automatically closed. Assessment uses the selected date, not an assumed real-world status.'}
+@app.get('/api/monitor')
+def monitor_get(as_of:date=date(2026,11,27)):return monitor_view(as_of)
+class MonitorRun(BaseModel):as_of:date=date(2026,11,27)
+@app.post('/api/monitor')
+def monitor_run(v:MonitorRun,request:Request):
+    admin(request)
+    with monitor_lock:
+        a=current(v.as_of);now=snapshot(a,decorate(a),get('scan_review'),get('task_v4'));prior=get('monitor').get('latest');old=prior.get('snapshot') if prior else None
+        if old and old['as_of']>str(v.as_of):raise HTTPException(409,'Historical dates can be previewed but cannot replace a newer checkpoint.')
+        diff=changes(old,now);stamp=utc();record={'snapshot':now,'at':stamp,'change_count':len(diff)}
+        # Store immutable change history separately; do not copy source excerpts.
+        if not old or diff or old['as_of']!=now['as_of']:
+            with db_lock,db() as conn:
+                hist={'at':stamp,'as_of':str(v.as_of),'changes':diff,'initial':not bool(old)}
+                conn.execute('INSERT INTO records VALUES(?,?,?)',('monitor_history',secrets.token_hex(12),json.dumps(hist,ensure_ascii=False)))
+                conn.execute('INSERT OR REPLACE INTO records VALUES(?,?,?)',('monitor','latest',json.dumps(record,ensure_ascii=False)))
+                conn.execute('INSERT INTO events(at,actor,action,target) VALUES(?,?,?,?)',(stamp,request.state.role,'monitor_checkpoint','latest'))
+        return {'changes':diff,'initial':not bool(old),'as_of':str(v.as_of),'at':stamp,'notice':'Checkpoint saved; no findings closed or approvals changed.'}
+@app.get('/api/monitor-history')
+def monitor_history(request:Request):
+    admin(request);return sorted(get('monitor_history').values(),key=lambda x:x['at'],reverse=True)[:30]
+
+class TaskEdit(BaseModel):
+    as_of:date=date(2026,11,27);owner:str=Field(max_length=120);due:date|None=None
+    containment:str=Field(default='',max_length=3000);plan:str=Field(default='',max_length=3000);cause:str=Field(default='',max_length=3000);result:str=Field(default='',max_length=3000);effectiveness:str=Field(default='',max_length=3000)
+    stage:str='planning';expected_revision:int=Field(default=0,ge=0)
+workflow_lock=threading.Lock()
+@app.get('/api/preparation')
+def preparation(as_of:date=date(2026,11,27)):
+    a=current(as_of);tasks=get('task_v4');out=[]
+    for f in decorate(a):
+        t=tasks.get(f['id']);out.append({'finding':f,'task':t,'stale':bool(t and t['fingerprint']!=f['fingerprint'])})
+    return out
+@app.post('/api/preparation/{id}')
+def task_edit(id:str,v:TaskEdit,request:Request):
+    f=next((f for f in decorate(current(v.as_of)) if f['id']==id),None)
+    if not f:raise HTTPException(404,'Finding not found')
+    if f['review_state']=='closed':raise HTTPException(409,'Reopen the finding with reviewer approval before editing its draft.')
+    if v.stage not in ('planning','investigating','implementing','effectiveness_review'):raise HTTPException(400,'Invalid stage; use the existing finding review for closure.')
+    if v.stage!='planning' and (not v.owner.strip() or not v.due or not v.plan.strip()):raise HTTPException(400,'Assign owner, due date and plan first.')
+    if v.stage=='effectiveness_review' and (not v.result.strip() or not v.effectiveness.strip()):raise HTTPException(400,'Record actual work and effectiveness evidence before review.')
+    with workflow_lock:
+        old=get('task_v4').get(id,{})
+        if old.get('as_of','')>str(v.as_of):raise HTTPException(409,'Historical assessment cannot overwrite a newer action draft.')
+        if old.get('revision',0)!=v.expected_revision:raise HTTPException(409,'Draft changed elsewhere. Reload before editing.')
+        body=v.model_dump(mode='json');body.update(revision=v.expected_revision+1,fingerprint=f['fingerprint'],at=utc(),actor=request.state.role)
+        save('task_v4',id,body,request.state.role,'action_draft_saved');return body
+@app.get('/api/preparation/{id}/docx')
+def export_action(id:str,as_of:date=date(2026,11,27)):
+    f=next((f for f in current(as_of)['findings'] if f['id']==id),None)
+    if not f:raise HTTPException(404,'Finding not found')
+    t=get('task_v4').get(id,{})
+    if t and t['fingerprint']!=f['fingerprint']:raise HTTPException(409,'Evidence changed; review and save the action draft before exporting.')
+    return Response(action_doc(f,t,as_of),media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',headers={'Content-Disposition':'attachment; filename="auditforge-action-draft.docx"'})
+
+class Trial(BaseModel):
+    method:str;participant:str=Field(min_length=1,max_length=100);seconds:float=Field(gt=0,le=86400);ai_cost:float=Field(ge=0,le=10000);correct_items:list[int]=Field(max_length=8);notes:str=Field(min_length=3,max_length=2000)
+class FairBenchmark(BaseModel):
+    case_id:str;as_of:date=date(2026,11,27);hourly_rate:float=Field(ge=0,le=10000);protocol:str=Field(min_length=10,max_length=3000);runs:list[Trial]=Field(min_length=3,max_length=3)
+@app.get('/api/comparison-rubric')
+def rubric(id:str,as_of:date=date(2026,11,27)):
+    c=next((c for c in cases(current(as_of)) if c['id']==id),None)
+    if not c:raise HTTPException(404,'Case not found')
+    return {'items':RUBRICS[c['kind'] if c['kind'] in RUBRICS else ('supplier' if c['kind']=='certificate' else 'finding')],'task':'Investigate the selected case with the same permitted evidence, provide source citations, distinguish uncertainty, and verify the originals. Time the whole task.'}
+@app.post('/api/fair-benchmark')
+def fair_benchmark(v:FairBenchmark,request:Request):
+    admin(request);items=rubric(v.case_id,v.as_of)['items'];runs=[r.model_dump() for r in v.runs]
+    if {r['method'] for r in runs}!={'manual','gpt','auditforge'}:raise HTTPException(400,'One run per method is required.')
+    if any(r['method']=='manual' and r['ai_cost'] for r in runs):raise HTTPException(400,'A manual baseline must not include AI use or cost.')
+    if any(any(i<0 or i>=len(items) for i in r['correct_items']) or len(set(r['correct_items']))!=len(r['correct_items']) for r in runs):raise HTTPException(400,'Invalid rubric scoring.')
+    body={'case_id':v.case_id,'as_of':str(v.as_of),'hourly_rate':v.hourly_rate,'protocol':v.protocol,'rubric':items,'runs':comparison(runs,v.hourly_rate,items),'at':utc(),'repeat_participant':len({r['participant'].strip().casefold() for r in runs})<3,'notice':'User-entered observations, not independent validation. Compare accuracy and total time; record model/version, access, verification and learning effects. No claim of certification savings.'}
+    save('fair_benchmark',secrets.token_hex(12),body,request.state.role,'three_arm_benchmark');return body
+@app.get('/api/fair-benchmark')
+def fair_benchmarks(request:Request):
+    admin(request);return sorted(get('fair_benchmark').values(),key=lambda r:r['at'],reverse=True)[:30]
+
+@app.get('/api/record-schema')
+def record_schema():
+    from continuous import FIELDS
+    return [{'field':k,'label':v[2],'topic':v[1]} for k,v in FIELDS.items()]
+@app.get('/api/record-template')
+def record_template():
+    return Response('Entity ID,Field,Value,Scope,Effective from,Effective to\n',media_type='text/csv',headers={'Content-Disposition':'attachment; filename="auditforge-record-template.csv"'})
+
+@app.get('/api/event-template')
+def event_template():
+    return Response('Case ID,Event type,Event date,Entity ID,Scope,Note\n',media_type='text/csv',headers={'Content-Disposition':'attachment; filename="auditforge-event-template.csv"'})

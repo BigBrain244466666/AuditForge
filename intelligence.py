@@ -55,7 +55,11 @@ GROUPS={
 'claims':('Reconcile public claims',50,2,4,['calibration'], 'Management / marketing','Verify claims against records and correct unsupported statements.')}
 
 def ref(d,b): return {'doc':d['id'],'file':d['name'],'location':b['location'],'excerpt':b['text'][:1500]}
-def fingerprint(f): return hashlib.sha256(json.dumps([f['message'],f['evidence']],sort_keys=True).encode()).hexdigest()
+def legacy_fingerprint(f): return hashlib.sha256(json.dumps([f['message'],f['evidence']],sort_keys=True).encode()).hexdigest()
+def fingerprint(f):
+    # Elapsed days are presentation, not a change in underlying evidence.
+    message=re.sub(r'\b\d+ days overdue\b','overdue',f['message'])
+    return hashlib.sha256(json.dumps([message,f['evidence']],sort_keys=True).encode()).hexdigest()
 def build(path,asof,web_docs=(),vision_docs=(),extra_docs=()):
     extracted=extract(path); a=analyze(path,asof,extracted); docs=a['documents']; _,tables,_=extracted
     docs.extend(extra_docs); docs.extend(web_docs); docs.extend(vision_docs)
@@ -229,6 +233,22 @@ def build(path,asof,web_docs=(),vision_docs=(),extra_docs=()):
                 if not flags:continue
                 before=len(findings);find('process',case['id']+' / '+title,' '.join(x['detail'] for x in flags),[e for x in flags for e in x['evidence']],'high' if clause=='8.5' else 'medium',clause)
                 if len(findings)>before:findings[-1]['case_id']=case['id']
+    from continuous import checks, event_ledgers
+    claims_v4, findings_v4, deadlines = checks(tables,asof)
+    ledgers, event_findings = event_ledgers(tables,asof)
+    findings_v4 += event_findings
+    for check,subject,message,ev,sev,clause in findings_v4:
+        find(check,subject,message,ev,sev,clause)
+    a.update(structured_claims=claims_v4,deadlines=deadlines,event_ledgers=ledgers)
+    for cid,events in ledgers.items():
+        for event in events:
+            e=event['evidence'][0];link(node('ledger:'+cid,'issue',cid),node('record:'+event['entity'],'record',event['entity']),'declared_event_entity',e,'declared record association')
+            link(node('ledger:'+cid,'issue',cid),node('evidence:'+e['doc'],'evidence',e['file']),'declared_event_source',e)
+    for claim in claims_v4:
+        if claim['source']!='portable':continue
+        entity=claim['entity'];ident=entity if entity in nodes else ('supplier:'+entity if 'supplier:'+entity in nodes else 'record:'+entity)
+        e=claim['evidence'];link(node(ident,'record',entity),node('evidence:'+e['doc'],'evidence',e['file']),'structured_assertion_source',e)
+
     # Readiness map: evidence presence is not conformity. A human reviews each clause.
     clauses=[]
     for c,(title,check,summary) in CATALOG.items():
@@ -237,17 +257,21 @@ def build(path,asof,web_docs=(),vision_docs=(),extra_docs=()):
         status='partial' if fs else 'evidence_found' if ev else 'not_assessed'
         clauses.append(dict(clause=c,title=title,check=check,summary=summary,status=status,evidence=ev,findings=[f['id'] for f in fs]))
     for f in findings:
-        f['fingerprint']=fingerprint(f)
+        f['legacy_fingerprint']=legacy_fingerprint(f);f['fingerprint']=fingerprint(f)
         f['action']=GROUPS.get(f['check'],('',0,0,0,[], 'Quality','Review evidence and resolve with approved records.'))[6]
+        if 'maintenance due' in f['subject'].casefold():
+            f['action']='Reconcile the equipment maintenance schedule against actual service records and applicable intervals; assess equipment condition and any affected production; arrange authorized maintenance if due and verify completion before requesting closure.'
         f['owner']=GROUPS.get(f['check'],('',0,0,0,[], 'Quality',''))[5]
         fid=node('finding:'+f['id'],'finding',f['title']+' · '+f['subject'])
         for i in ids(f['subject']):link(fid,typed(i),'concerns',f['evidence'][0])
         if f['check']=='supplier':link(fid,node('supplier:'+f['subject'],'supplier'),'concerns',f['evidence'][0])
+        subject_base=f['subject'].split(' / ')[0]
+        if 'record:'+subject_base in nodes:link(fid,'record:'+subject_base,'concerns',f['evidence'][0])
     # Deduplicate stable IDs (e.g. duplicate registers); retain the evidence.
     unique={}
     for f in findings:
         if f['id'] in unique:
-            prev=unique[f['id']];prev['evidence']=list({(e['doc'],e['location']):e for e in prev['evidence']+f['evidence']}.values());prev['fingerprint']=fingerprint(prev)
+            prev=unique[f['id']];prev['evidence']=list({(e['doc'],e['location']):e for e in prev['evidence']+f['evidence']}.values());prev['legacy_fingerprint']=legacy_fingerprint(prev);prev['fingerprint']=fingerprint(prev)
         else:unique[f['id']]=f
     a.update(documents=docs,findings=list(unique.values()),clauses=clauses,graph={'nodes':list(nodes.values()),'edges':list(edges.values())},mappings=[dict(iso_clause=c,standard=s,target=t,relation=r,provenance='prototype candidate / human verification required',confidence=None,valid_from='2015 edition baseline',valid_to=None,evidence=next(x['evidence'][:3] for x in clauses if x['clause']==c)) for c,(_,k,_) in CATALOG.items() for s,t,r in CROSSWALK.get(k,[])])
     return a

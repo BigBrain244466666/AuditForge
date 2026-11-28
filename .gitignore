@@ -1,24 +1,22 @@
-
-# Secrets
 .env
 .env.*
 !.env.example
-*.pem
-*.key
-
-# Private company data
-private/
-data/
-Avonbrook/
-backups/
-exports/
-reports/
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
 *.zip
 *.db
 *.db-*
+private/
+data/
 *.sqlite*
-
-# Source documents and generated reports
+*.png
+*.jpg
+*.jpeg
+.DS_Store
+*.pem
+*.key
 *.pdf
 *.docx
 *.xlsx
@@ -27,27 +25,28 @@ reports/
 *.eml
 *.edi
 *.ics
-auditforge-case*.md
-auditforge-investigation*.md
-
-# Images and recordings
-*.png
-*.jpg
-*.jpeg
 *.webp
 *.mp4
-
-# Python
-.venv/
+*.log
+Avonbrook/
+backups/
+exports/
+reports/
+auditforge-case*.md
+auditforge-investigation*.md
 venv/
-__pycache__/
-.pytest_cache/
-*.pyc
-.coverage
-
-# IDE and operating system
 .vscode/
 .idea/
-.DS_Store
-Thumbs.db
-*.log
+.coverage
+auditforge-private-report*.md
+*.sqlite3
+*.db-shm
+*.db-wal
+*.pfx
+*.p12
+*.gif
+*.bmp
+*.tiff
+*.tif
+private*/
+*.tmp

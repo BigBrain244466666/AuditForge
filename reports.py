@@ -21,7 +21,7 @@ def case_pdf(case, paths):
     def section(t):story.append(p(t,'SectionAF'))
     def table(rows,widths):
         t=Table(rows,colWidths=widths,repeatRows=1,hAlign='LEFT');t.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('LEFTPADDING',(0,0),(-1,-1),8),('RIGHTPADDING',(0,0),(-1,-1),8),('TOPPADDING',(0,0),(-1,-1),6),('BOTTOMPADDING',(0,0),(-1,-1),6),('LINEBELOW',(0,0),(-1,-1),.5,LINE),('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.white,colors.HexColor('#f3f7f8')]),('BACKGROUND',(0,0),(-1,0),colors.HexColor('#e5efef'))]));return t
-    story.extend([p('PRIVATE QUALITY WORKSPACE  /  INVESTIGATION BRIEF','LabelAF'),p(case['id'],'TitleAF'),p('Assessment date: '+case['as_of'],'SmallAF'),p(case['notice'],'SmallAF')]);section('Executive summary')
+    story.extend([p('PRIVATE QUALITY WORKSPACE  /  INVESTIGATION BRIEF','LabelAF'),p(case.get('title',case['id']),'TitleAF'),p('Assessment date: '+case['as_of'],'SmallAF'),p(case['notice'],'SmallAF')]);section('Executive summary')
     story.append(p(f"{len(case['events'])} dated events | {len(case['flags'])} review observations | {len(case['actions'])} proposed actions"))
     for f in case['facts']:story.extend([p(f['label']+': '+f['value']),p(f['detail']+' ['+cite(f['evidence'])+']','SmallAF')])
     story.append(p('Decision status: investigation candidate. Root cause, conformity and closure require review of original evidence.'))
@@ -40,5 +40,5 @@ def case_pdf(case, paths):
     story.append(KeepTogether([p('Reviewer disposition','SectionAF'),p('Owner: _________________________    Target date: _________________________'),p('Reviewer: _______________________    Review date: _________________________'),p('Disposition / evidence required: __________________________________________'),p('Unsigned draft. Sign-off must be recorded by an authorized reviewer.','SmallAF')]));section('Source index')
     for i,e in enumerate(source_items,1):story.append(KeepTogether([p(f'S{i}  {e["file"]}','LabelAF'),p(e['location'],'SmallAF')]))
     def page(canvas,doc):
-        w,h=letter;canvas.setFillColor(NAVY);canvas.rect(0,h-36,w,36,fill=1,stroke=0);canvas.setFillColor(colors.white);canvas.setFont('Helvetica-Bold',12);canvas.drawString(44,h-23,'AuditForge');canvas.setFont('Helvetica',9);canvas.drawRightString(w-44,h-23,'PRIVATE / PREPARATION ONLY');canvas.setStrokeColor(LINE);canvas.line(44,36,w-44,36);canvas.setFillColor(MUTED);canvas.setFont('Helvetica',8);canvas.drawString(44,22,'Avonbrook Precision Works | fictitious challenge dataset');canvas.drawRightString(w-44,22,f'Page {doc.page}')
+        w,h=letter;canvas.setFillColor(NAVY);canvas.rect(0,h-36,w,36,fill=1,stroke=0);canvas.setFillColor(colors.white);canvas.setFont('Helvetica-Bold',12);canvas.drawString(44,h-23,'AuditForge');canvas.setFont('Helvetica',9);canvas.drawRightString(w-44,h-23,'PRIVATE / PREPARATION ONLY');canvas.setStrokeColor(LINE);canvas.line(44,36,w-44,36);canvas.setFillColor(MUTED);canvas.setFont('Helvetica',8);canvas.drawString(44,22,'Private company evidence | preparation only');canvas.drawRightString(w-44,22,f'Page {doc.page}')
     doc.build(story,onFirstPage=page,onLaterPages=page);return buf.getvalue()

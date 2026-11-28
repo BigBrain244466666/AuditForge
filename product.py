@@ -49,6 +49,8 @@ def unique_web(docs):
 
 def case_conclusion(context):
     if not context:return None
+    if context['id'].startswith(('finding:','ledger:')):
+        return {'title':'Evidence-led conclusion','detail':'The supplied records raise a review candidate. Confirm applicability, actual current status and corrective evidence; date mentions are not proof of causation or completion.'}
     if context['id'].startswith('CC-'):
         return {'title':'Evidence-led conclusion','detail':'This reconstruction has not established a proven root cause. Treat recorded calibration status and scan-derived dates separately from verified measurements; do not infer causation from later oven readings. Review originals and determine containment and corrective action.'}
     if context['id'].startswith('supplier:'):

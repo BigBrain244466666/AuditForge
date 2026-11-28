@@ -1,18 +1,23 @@
-# AuditForge — Living Quality Intelligence
+# AuditForge v4.1 — Living Quality Intelligence
 
 **K-Dub Hacks 2026, Track 3 / Track B: Audit-Ready, Faster**
 
 AuditForge turns a small manufacturer's scattered files into a traceable quality-management workspace. It combines deterministic checks, a relationship graph, a constrained remediation planner and human review. It is not a certification system. It uses original summaries of ISO 9001:2015 topics and does not reproduce the copyrighted standard.
 
-## Existing v1 users: read this first
 
-Read **UPGRADE.md**. Overlay this release on your existing source directory without overwriting `.env`, `data/`, or `private/`. Your completed vision processing and review history are retained. The new product workflows are documented in **V3_GUIDE.md**, and current regression results in **VALIDATION_V3.md**. V2_GUIDE.md and VALIDATION_V2.md describe the preceding release. Older ARCHITECTURE.md/VALIDATION.md provide baseline context and may describe earlier results.
+## Competition release: v4.1
+
+V4.1 adds reviewer-controlled evidence archiving, restoration, supersession, workspace-scoped sessions, readable review targets and report refinements. See [V41_GUIDE.md](V41_GUIDE.md) and [VALIDATION_V41.md](VALIDATION_V41.md). V4.0 introduced portable structured assertions and event ledgers for independent manufacturers, deadline/change checkpoints, guided corrective work with editable DOCX export, and a three-arm manual/GPT/AuditForge comparison workflow. See [V4_GUIDE.md](V4_GUIDE.md) for the exact demonstration and limitations, [UPGRADE.md](UPGRADE.md) for safe installation, and [VALIDATION_V4.md](VALIDATION_V4.md) for measured tests. Earlier design and validation documents remain as historical records. No sponsor dataset or keys are distributed. Keep the repository private until sharing permission is confirmed.
+
+## Upgrading an existing installation: read this first
+
+Read **UPGRADE.md**. Overlay this release on your existing source directory without overwriting `.env`, `data/`, or `private/`. Your completed vision processing and review history are retained. The current workflows are documented in **V41_GUIDE.md** and **V4_GUIDE.md**, and current regression results in **VALIDATION_V41.md**. V2_GUIDE.md and VALIDATION_V2.md describe the preceding release. Older ARCHITECTURE.md/VALIDATION.md provide baseline context and may describe earlier results.
 
 ## Start on Windows (recommended)
 
 Requirements: Python 3.11–3.13, an internet connection for dependency installation, and the authorized **original** `fabieworks.zip` (not included). VS Code is optional. Node.js, a PostgreSQL server and an AI key are not needed for local operation.
 
-1. Extract `AuditForge_v3.0.zip` to a folder, e.g. `C:\Projects\AuditForge`.
+1. Extract `AuditForge_v4.1.zip` to a folder, e.g. `C:\Projects\AuditForge`.
 2. In that folder make a `data` directory and copy the sponsor's **unextracted** `fabieworks.zip` into it. Keep the dataset private.
 3. Open PowerShell in the project folder. Run:
 
@@ -98,7 +103,7 @@ Run these from the project directory with the authorized ZIP available:
 
 ```powershell
 $env:AUDITFORGE_DATA = (Resolve-Path "data\fabieworks.zip").Path
-.\.venv\Scripts\python.exe -m unittest -v test_engine test_v1
+.\.venv\Scripts\python.exe -m unittest -v test_engine test_v1 test_retrieval test_vision_size test_v2 test_v3 test_v31 test_v4
 .\.venv\Scripts\python.exe benchmark.py
 ```
 
