@@ -2,7 +2,8 @@
 import base64, gzip, hashlib, hmac, io, json, os, re, tempfile, zipfile, zlib, time
 from datetime import date, datetime
 from pathlib import PurePosixPath, Path
-from collections import defaultdict
+from collections import defaultdict, deque
+from threading import Lock
 from xml.etree import ElementTree as ET
 from engine import extract, key, day
 from continuous import FIELDS, DATE_FIELDS, month_end
@@ -249,23 +250,35 @@ def register(app,secret,judge,production,role_for,cookie_name):
         except Exception:raise DatasetError('Invalid assessment date') from None
     def checked(request,v):
         return analyze_packets(v.get('packets'),auth_secret(request),get_date(v.get('as_of')))[0]
+    # Best-effort per-process throttling only; serverless instances do not share quotas.
+    # Configure a hard spending cap at the provider for any public deployment.
+    ai_requests=deque(); ai_lock=Lock()
+    def server_key(request,vision=False):
+        if judge:
+            if os.getenv('AUDITFORGE_DATASET_PUBLIC_AI','1')=='0':return ''
+            return os.getenv('AUDITFORGE_DATASET_VISION_KEY' if vision else 'AUDITFORGE_DATASET_SPUR_KEY','').strip()
+        if role_for(request)!='admin' or os.getenv('AUDITFORGE_ALLOW_AI')!='1':return ''
+        return (os.getenv('SPUR_VISION_API_KEY' if vision else 'SPUR_API_KEY','') or os.getenv('SPUR_API_KEY','')).strip()
     def credentials(request,v,vision=False):
-        if v.get('consent') is not True:raise DatasetError('Explicit authorization to send selected evidence to Spur is required')
+        auth_secret(request)
+        if v.get('consent') is not True:raise DatasetError('Confirm permission to send selected evidence to Spur before using AI.')
         k=v.get('api_key','');model=v.get('model','')
         if not isinstance(k,str) or not isinstance(model,str):raise DatasetError('Invalid AI configuration')
+        k=k.strip();model=model.strip()
         if not k:
-            # Public access never uses the owner's credits without a separate access code.
-            if judge:
-                gate=os.getenv('AUDITFORGE_DATASET_AI_CODE',''); supplied=v.get('access_code','')
-                if not gate or len(gate)<16 or not isinstance(supplied,str) or not hmac.compare_digest(gate,supplied):raise DatasetError('Enter your own Spur key or an authorized AI access code')
-                k=os.getenv('AUDITFORGE_DATASET_VISION_KEY' if vision else 'AUDITFORGE_DATASET_SPUR_KEY','')
-                model=os.getenv('AUDITFORGE_DATASET_VISION_MODEL' if vision else 'AUDITFORGE_DATASET_SPUR_MODEL','') or ('spur-vision' if vision else 'spur-chat-large')
-            else:
-                if role_for(request)!='admin' or os.getenv('AUDITFORGE_ALLOW_AI')!='1':raise DatasetError('Use your own key, or ask an administrator to enable authorized server AI')
-                k=os.getenv('SPUR_VISION_API_KEY' if vision else 'SPUR_API_KEY','') or os.getenv('SPUR_API_KEY','')
-                model=os.getenv('SPUR_VISION_MODEL' if vision else 'SPUR_MODEL','') or ('spur-vision' if vision else 'spur-chat-large')
-        if not k or not model:raise DatasetError('Spur key/model missing')
+            k=server_key(request,vision)
+            model=os.getenv(('AUDITFORGE_DATASET_VISION_MODEL' if vision else 'AUDITFORGE_DATASET_SPUR_MODEL') if judge else ('SPUR_VISION_MODEL' if vision else 'SPUR_MODEL'),'') or ('spur-vision' if vision else 'spur-chat-large')
+        if not k:raise DatasetError('AI is not configured for this mode. Contact the administrator or use your own Spur credentials in AI settings.')
+        if not model or len(k)>512 or len(model)>100:raise DatasetError('Invalid Spur key or model configuration')
         return k,model
+    def reserve_ai(request,v):
+        if not judge or v.get('api_key','').strip():return
+        ident=auth_secret(request);now=time.monotonic()
+        with ai_lock:
+            while ai_requests and ai_requests[0][0]<=now-600:ai_requests.popleft()
+            if len(ai_requests)>=60 or sum(session==ident for _,session in ai_requests)>=20:
+                raise HTTPException(429,'AI usage limit reached for now. Try again in a few minutes; native analysis remains available.',headers={'Retry-After':'600'})
+            ai_requests.append((now,ident))
     def fail(e):raise HTTPException(400,str(e)) from None
     @app.get('/dataset')
     def page():return FileResponse(root/'static/dataset.html')
@@ -274,7 +287,16 @@ def register(app,secret,judge,production,role_for,cookie_name):
     @app.get('/api/dataset/config')
     def config(request:Request):
         auth_secret(request)
-        return {'judge':judge,'server_ai_available':bool(len(os.getenv('AUDITFORGE_DATASET_AI_CODE',''))>=16 and os.getenv('AUDITFORGE_DATASET_SPUR_KEY')) if judge else role_for(request)=='admin' and os.getenv('AUDITFORGE_ALLOW_AI')=='1' and bool(os.getenv('SPUR_API_KEY')),'server_vision_available':bool(len(os.getenv('AUDITFORGE_DATASET_AI_CODE',''))>=16 and os.getenv('AUDITFORGE_DATASET_VISION_KEY')) if judge else role_for(request)=='admin' and os.getenv('AUDITFORGE_ALLOW_AI')=='1' and bool(os.getenv('SPUR_VISION_API_KEY') or os.getenv('SPUR_API_KEY')),'text_model':os.getenv('AUDITFORGE_DATASET_SPUR_MODEL' if judge else 'SPUR_MODEL') or 'spur-chat-large','vision_model':os.getenv('AUDITFORGE_DATASET_VISION_MODEL' if judge else 'SPUR_VISION_MODEL') or 'spur-vision'}
+        return {'judge':judge,'server_ai_available':bool(server_key(request)),'server_vision_available':bool(server_key(request,True)),'text_model':os.getenv('AUDITFORGE_DATASET_SPUR_MODEL' if judge else 'SPUR_MODEL') or 'spur-chat-large','vision_model':os.getenv('AUDITFORGE_DATASET_VISION_MODEL' if judge else 'SPUR_VISION_MODEL') or 'spur-vision'}
+    @app.post('/api/dataset/authorize-ai')
+    def authorize_ai(request:Request,v:dict):
+        # Validate configuration without transmitting evidence or spending AI credits.
+        auth_secret(request)
+        try:
+            if type(v.get('vision',False)) is not bool:raise DatasetError('Invalid AI mode')
+            credentials(request,v,v.get('vision',False))
+            return {'authorized':True,'provider_checked':False}
+        except DatasetError as e:fail(e)
     @app.post('/api/dataset/batch')
     def batch(request:Request,v:dict):
         try:
@@ -321,14 +343,14 @@ def register(app,secret,judge,production,role_for,cookie_name):
     @app.post('/api/dataset/ask')
     def ask_route(request:Request,v:dict):
         try:
-            k,m=credentials(request,v);return ask(checked(request,v),v.get('question'),k,m)
+            k,m=credentials(request,v);a=checked(request,v);reserve_ai(request,v);return ask(a,v.get('question'),k,m)
         except DatasetError as e:fail(e)
     @app.post('/api/dataset/facts')
     def facts_route(request:Request,v:dict):
         try:
             k,m=credentials(request,v);a=unpack(v.get('packet'),auth_secret(request));d=next((d for d in a.get('docs',[]) if d['id']==v.get('id') and d['status']!='restricted'),None)
             if not d:raise DatasetError('Source not found')
-            result=candidate_facts(d,k,m); result['candidate_token']=pack({'document':d['id'],'facts':result['facts']},auth_secret(request)); return result
+            reserve_ai(request,v);result=candidate_facts(d,k,m); result['candidate_token']=pack({'document':d['id'],'facts':result['facts']},auth_secret(request)); return result
         except DatasetError as e:fail(e)
     @app.post('/api/dataset/map')
     def map_route(request:Request,v:dict):
@@ -347,6 +369,7 @@ def register(app,secret,judge,production,role_for,cookie_name):
         try:
             k,m=credentials(request,v,True); n=valid_name(v.get('name')); raw=raw64(v.get('data'));p=v.get('page',1)
             if type(p)!=int or not 1<=p<=1000:raise DatasetError('Invalid page number')
+            reserve_ai(request,v)
             try:result=transcribe(n,raw,p,k,m)
             except DatasetError:raise
             except Exception:raise DatasetError('Could not decode the selected image or PDF page') from None

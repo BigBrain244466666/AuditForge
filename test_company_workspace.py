@@ -3,7 +3,7 @@ import os, subprocess, sys, secrets, unittest
 class CompanyWorkspace(unittest.TestCase):
     def test_cloud_company_and_demo_independence(self):
         env={k:v for k,v in os.environ.items() if not k.startswith(('VERCEL','AUDITFORGE_','SPUR_'))}
-        env.update(AUDITFORGE_VERCEL_MODE='1',AUDITFORGE_PUBLIC_URL='https://demo.vercel.app',AUDITFORGE_VERCEL_SECRET=secrets.token_hex(32),AUDITFORGE_DATASET_AI_CODE='test-code-not-a-secret-42',AUDITFORGE_DATASET_SPUR_KEY='mock-server-key',AUDITFORGE_DATASET_VISION_KEY='mock-vision-key')
+        env.update(AUDITFORGE_VERCEL_MODE='1',AUDITFORGE_PUBLIC_URL='https://demo.vercel.app',AUDITFORGE_VERCEL_SECRET=secrets.token_hex(32),AUDITFORGE_DATASET_SPUR_KEY='mock-server-key',AUDITFORGE_DATASET_VISION_KEY='mock-vision-key')
         subprocess.run([sys.executable,'-c', '''from app import app,STORE
 from fastapi.testclient import TestClient
 from unittest.mock import patch
@@ -34,9 +34,8 @@ assert c.post('/api/dataset/analyze',json=b).status_code==200
 assert other.post('/api/dataset/start',json={}).status_code==200
 assert other.post('/api/dataset/analyze',json=b).status_code==400
 with patch('general_dataset.spur_call',return_value={'text':'Recorded deadline [E1].','model':'mock','usage':{},'provider':'Spur'}) as m:
- for code in ('','wrong'):
-  assert c.post('/api/dataset/ask',json={**b,'question':'TEST-1 calibration','consent':True,'access_code':code}).status_code==400
- r=c.post('/api/dataset/ask',json={**b,'question':'TEST-1 calibration','consent':True,'access_code':'test-code-not-a-secret-42'})
+ assert c.post('/api/dataset/ask',json={**b,'question':'TEST-1 calibration','consent':False}).status_code==400
+ r=c.post('/api/dataset/ask',json={**b,'question':'TEST-1 calibration','consent':True})
  assert r.status_code==200,r.text
  assert m.call_args.args[1]=='mock-server-key'
 assert c.post('/api/dataset/end',json={}).status_code==200

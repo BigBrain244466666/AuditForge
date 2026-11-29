@@ -57,8 +57,8 @@ class DatasetTests(unittest.TestCase):
             r=c.post('/api/dataset/vision',json={'name':'scan.png','data':base64.b64encode(image.getvalue()).decode(),'page':1,**ai});self.assertEqual(r.status_code,200,r.text);self.assertTrue(r.json()['document']['path'].endswith('[AI transcription page 1]'));self.assertIn('data:image/jpeg;base64,',mock.call_args.args[0][0]['content'][1]['image_url']['url'])
         if JUDGE:
             self.assertEqual(c.post('/api/upload',json={}).status_code,403)
-            with patch.dict(os.environ,{'AUDITFORGE_DATASET_AI_CODE':'secure-demo-test-1234','AUDITFORGE_DATASET_SPUR_KEY':'fake-server-key','AUDITFORGE_DATASET_SPUR_MODEL':'spur-chat-large'}),patch('general_dataset.spur_call',return_value={'text':'Recorded deadline [E1].','model':'mock','usage':{},'provider':'Spur'}) as mock:
-                self.assertEqual(c.post('/api/dataset/ask',json={**b,'question':'X-1 calibration','consent':True,'access_code':'wrong'}).status_code,400)
-                self.assertEqual(c.post('/api/dataset/ask',json={**b,'question':'X-1 calibration','consent':True,'access_code':'secure-demo-test-1234'}).status_code,200)
+            with patch.dict(os.environ,{'AUDITFORGE_DATASET_SPUR_KEY':'fake-server-key','AUDITFORGE_DATASET_SPUR_MODEL':'spur-chat-large'}),patch('general_dataset.spur_call',return_value={'text':'Recorded deadline [E1].','model':'mock','usage':{},'provider':'Spur'}) as mock:
+                self.assertEqual(c.post('/api/dataset/ask',json={**b,'question':'X-1 calibration','consent':False}).status_code,400)
+                self.assertEqual(c.post('/api/dataset/ask',json={**b,'question':'X-1 calibration','consent':True}).status_code,200)
                 self.assertEqual(mock.call_args.args[1],'fake-server-key')
 if __name__=='__main__':unittest.main()
