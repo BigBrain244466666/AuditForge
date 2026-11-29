@@ -7,6 +7,14 @@ import tempfile
 from pathlib import Path
 
 
+def is_vercel(entrypoint=None):
+    """Fail closed on the Vercel runtime even without system environment flags."""
+    return (os.getenv('AUDITFORGE_VERCEL_MODE') == '1'
+            or os.getenv('VERCEL') == '1'
+            or bool(os.getenv('VERCEL_ENV') or os.getenv('VERCEL_URL') or os.getenv('VERCEL_PROJECT_PRODUCTION_URL'))
+            or (entrypoint is not None and Path(entrypoint).resolve().is_relative_to('/var/task')))
+
+
 def configure():
     host = (os.getenv('VERCEL_PROJECT_PRODUCTION_URL') or os.getenv('VERCEL_URL') or '').strip()
     origin = (os.getenv('AUDITFORGE_PUBLIC_URL') or ('https://' + host if host else '')).rstrip('/')
@@ -18,7 +26,7 @@ def configure():
     def derive(label):
         return hmac.new(seed.encode(), (origin + ':' + label).encode(), hashlib.sha256).hexdigest()
     # Stable path and signing key across cold starts. No persistent company state.
-    state = Path(tempfile.gettempdir()) / ('auditforge-vercel-' + derive('state')[:24])
+    state = Path('/tmp') / ('auditforge-vercel-' + derive('state')[:24])
     os.environ.update(AUDITFORGE_JUDGE_MODE='1', AUDITFORGE_JUDGE_WRITE='0',
         AUDITFORGE_STATE=str(state), AUDITFORGE_DATA=str(state/'unused.zip'),
         AUDITFORGE_COMPANY='Synthetic Works (judge demo)', AUDITFORGE_ALLOW_AI='0',

@@ -14,8 +14,9 @@ from reports import case_pdf
 from investigation import cases, reconstruct, trace
 from integrations import configured, website, vision, assist, extract_candidates, utc, WebsiteUnavailable
 # Vercel always serves the isolated synthetic, read-only judge workspace.
-if os.getenv('VERCEL')=='1':
-    from vercel_config import configure as configure_vercel
+# Explicit cloud flag also works when automatic system variables are disabled.
+from vercel_config import is_vercel, configure as configure_vercel
+if is_vercel(Path(__file__)):
     configure_vercel()
 BASE=Path(__file__).resolve().parent;load_dotenv(BASE/'.env');DATA=Path(os.getenv('AUDITFORGE_DATA',str(BASE/'data/fabieworks.zip'))).resolve();STORE=Path(os.getenv('AUDITFORGE_STATE',str(BASE/'private'))).resolve();STORE.mkdir(parents=True,exist_ok=True)
 # Public judge access is never enabled on the configured company archive or its database.
