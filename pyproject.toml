@@ -1,7 +1,6 @@
 [project]
 name = "auditforge"
-version = "5.0.1"
-description = "Evidence-driven quality management platform"
+version = "5.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.115,<1",
@@ -13,7 +12,7 @@ dependencies = [
     "beautifulsoup4>=4.12,<5",
     "Pillow>=10,<13",
     "python-dotenv>=1,<2",
-    "reportlab>=4.2,<5"
+    "reportlab>=4.2,<5",
 ]
 
 [tool.vercel]

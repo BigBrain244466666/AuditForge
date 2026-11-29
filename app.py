@@ -16,7 +16,8 @@ from integrations import configured, website, vision, assist, extract_candidates
 # Vercel always serves the isolated synthetic, read-only judge workspace.
 # Explicit cloud flag also works when automatic system variables are disabled.
 from vercel_config import is_vercel, configure as configure_vercel
-if is_vercel(Path(__file__)):
+CLOUD=is_vercel(Path(__file__))
+if CLOUD:
     configure_vercel()
 BASE=Path(__file__).resolve().parent;load_dotenv(BASE/'.env');DATA=Path(os.getenv('AUDITFORGE_DATA',str(BASE/'data/fabieworks.zip'))).resolve();STORE=Path(os.getenv('AUDITFORGE_STATE',str(BASE/'private'))).resolve();STORE.mkdir(parents=True,exist_ok=True)
 # Public judge access is never enabled on the configured company archive or its database.
@@ -64,12 +65,16 @@ def company_name():return 'Synthetic Works · Judge sandbox' if JUDGE else os.ge
 def synthetic_workspace():return JUDGE or 'synthetic' in company_name().casefold() or 'demo only' in company_name().casefold()
 def token(role):
     payload=f'{role}.{int(time.time())+43200}.{secrets.token_hex(10)}';return payload+'.'+hmac.new(SECRET.encode(),(workspace_key()+'.'+payload).encode(),'sha256').hexdigest()
-def role_for(request):
-    t=request.cookies.get(cookie_name(),'');parts=t.split('.')
+def role_for_cookie(request,name):
+    t=request.cookies.get(name,'');parts=t.split('.')
     if len(parts)!=4:return None
     try:
         p='.'.join(parts[:3]);return parts[0] if parts[0] in ('admin','client') and int(parts[1])>time.time() and hmac.compare_digest(parts[3],hmac.new(SECRET.encode(),(workspace_key()+'.'+p).encode(),'sha256').hexdigest()) else None
     except ValueError:return None
+def role_for(request):return role_for_cookie(request,cookie_name())
+def dataset_cookie_name():return cookie_name()+'_dataset'
+def dataset_role(request):return (role_for_cookie(request,dataset_cookie_name()) if JUDGE else None) or role_for(request)
+def dataset_cookie_for(request):return dataset_cookie_name() if JUDGE and role_for_cookie(request,dataset_cookie_name()) else cookie_name()
 @app.middleware('http')
 async def protect(request:Request,call_next):
     request.state.role=role_for(request)
@@ -80,7 +85,7 @@ async def protect(request:Request,call_next):
         origin=request.headers.get('origin')
         if origin and origin not in ([os.getenv('AUDITFORGE_PUBLIC_URL')] if PROD else [str(request.base_url).rstrip('/'),os.getenv('AUDITFORGE_PUBLIC_URL')]):return JSONResponse({'detail':'Cross-origin write denied'},403)
         if 'application/json' not in request.headers.get('content-type',''):return JSONResponse({'detail':'JSON required'},415)
-    if request.url.path.startswith('/api/') and request.url.path not in ('/api/login','/api/session','/api/judge-login') and not request.state.role:return JSONResponse({'detail':'Login required'},401)
+    if request.url.path.startswith('/api/') and request.url.path not in ('/api/login','/api/session','/api/judge-login','/api/dataset/start') and not (dataset_role(request) if request.url.path.startswith('/api/dataset/') or request.url.path in ('/api/record-template','/api/event-template') else request.state.role):return JSONResponse({'detail':'Login required'},401)
     if JUDGE and request.url.path.startswith('/api/') and request.method not in ('GET','HEAD','OPTIONS'):
         if request.url.path in ('/api/website','/api/vision','/api/extract-facts'):
             return JSONResponse({'detail':'External processing is disabled in the synthetic judge sandbox.'},403)
@@ -114,9 +119,23 @@ def judge_login(v:JudgeLogin,request:Request,response:Response):
 @app.post('/api/logout')
 def logout(response:Response):response.delete_cookie(cookie_name());return {'ok':True}
 @app.get('/api/session')
-def session(request:Request):return {'role':request.state.role,'production':PROD,'company':company_name(),'workspace':workspace_key(),'synthetic':synthetic_workspace(),'judge':JUDGE,'judge_writes':JUDGE_WRITES,'ai_configured':configured(),'vision_configured':configured() and bool(os.getenv('SPUR_VISION_MODEL'))}
+def session(request:Request):return {'role':request.state.role,'production':PROD,'company':company_name(),'workspace':workspace_key(),'synthetic':synthetic_workspace(),'judge':JUDGE,'judge_writes':JUDGE_WRITES,'ai_configured':configured(),'vision_configured':configured() and bool(os.getenv('SPUR_VISION_MODEL')),'cloud_workspace':CLOUD or (JUDGE and PROD),'dataset_active':bool(JUDGE and role_for_cookie(request,dataset_cookie_name()))}
 @app.get('/')
-def home():return FileResponse(BASE/'static/index.html')
+def home():return FileResponse(BASE/('static/dataset.html' if CLOUD or (JUDGE and PROD) else 'static/index.html'))
+@app.get('/demo')
+def demo_page():
+    if not JUDGE:raise HTTPException(404,'Demo is not enabled on this company workspace.')
+    return FileResponse(BASE/'static/index.html')
+@app.post('/api/dataset/start')
+def dataset_start(request:Request,response:Response):
+    if not JUDGE:raise HTTPException(403,'Sign in to your company workspace first.')
+    if not role_for_cookie(request,dataset_cookie_name()):
+        response.set_cookie(dataset_cookie_name(),token('client'),httponly=True,samesite='strict',secure=PROD,max_age=43200)
+    return {'ok':True}
+@app.post('/api/dataset/end')
+def dataset_end(response:Response):
+    if JUDGE:response.delete_cookie(dataset_cookie_name(),secure=PROD,httponly=True,samesite='strict')
+    return {'ok':True}
 # Public installation assets only. Never mount the private state or source archive.
 PWA_ASSETS={'manifest.webmanifest':'application/manifest+json','install.js':'text/javascript','icon-192.png':'image/png','icon-512.png':'image/png','icon-180.png':'image/png','icon-maskable.png':'image/png'}
 @app.get('/pwa/{asset}')
@@ -679,4 +698,4 @@ def event_template():
 
 # Isolated stateless upload workspace; never changes the company database.
 from general_dataset import register as register_dataset
-register_dataset(app,SECRET,JUDGE,PROD,role_for,cookie_name)
+register_dataset(app,SECRET,JUDGE,PROD,dataset_role,dataset_cookie_for)

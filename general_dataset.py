@@ -242,7 +242,7 @@ def register(app,secret,judge,production,role_for,cookie_name):
     def auth_secret(request):
         role=role_for(request)
         if not role:raise HTTPException(401,'Sign in first')
-        return hmac.new(secret.encode(),request.cookies[cookie_name()].encode(),hashlib.sha256).digest()
+        return hmac.new(secret.encode(),request.cookies[cookie_name(request)].encode(),hashlib.sha256).digest()
     def get_date(v):
         try:
             d=date.fromisoformat(v);assert date(2000,1,1)<=d<=date(2100,1,1);return d
@@ -259,11 +259,11 @@ def register(app,secret,judge,production,role_for,cookie_name):
                 gate=os.getenv('AUDITFORGE_DATASET_AI_CODE',''); supplied=v.get('access_code','')
                 if not gate or len(gate)<16 or not isinstance(supplied,str) or not hmac.compare_digest(gate,supplied):raise DatasetError('Enter your own Spur key or an authorized AI access code')
                 k=os.getenv('AUDITFORGE_DATASET_VISION_KEY' if vision else 'AUDITFORGE_DATASET_SPUR_KEY','')
-                model=os.getenv('AUDITFORGE_DATASET_VISION_MODEL' if vision else 'AUDITFORGE_DATASET_SPUR_MODEL','') or model
+                model=os.getenv('AUDITFORGE_DATASET_VISION_MODEL' if vision else 'AUDITFORGE_DATASET_SPUR_MODEL','') or ('spur-vision' if vision else 'spur-chat-large')
             else:
                 if role_for(request)!='admin' or os.getenv('AUDITFORGE_ALLOW_AI')!='1':raise DatasetError('Use your own key, or ask an administrator to enable authorized server AI')
                 k=os.getenv('SPUR_VISION_API_KEY' if vision else 'SPUR_API_KEY','') or os.getenv('SPUR_API_KEY','')
-                model=os.getenv('SPUR_VISION_MODEL' if vision else 'SPUR_MODEL','') or model
+                model=os.getenv('SPUR_VISION_MODEL' if vision else 'SPUR_MODEL','') or ('spur-vision' if vision else 'spur-chat-large')
         if not k or not model:raise DatasetError('Spur key/model missing')
         return k,model
     def fail(e):raise HTTPException(400,str(e)) from None
@@ -274,7 +274,7 @@ def register(app,secret,judge,production,role_for,cookie_name):
     @app.get('/api/dataset/config')
     def config(request:Request):
         auth_secret(request)
-        return {'judge':judge,'server_ai_available':bool(os.getenv('AUDITFORGE_DATASET_AI_CODE') and os.getenv('AUDITFORGE_DATASET_SPUR_KEY')) if judge else role_for(request)=='admin' and os.getenv('AUDITFORGE_ALLOW_AI')=='1' and bool(os.getenv('SPUR_API_KEY')),'text_model':os.getenv('AUDITFORGE_DATASET_SPUR_MODEL' if judge else 'SPUR_MODEL') or 'spur-chat-large','vision_model':os.getenv('AUDITFORGE_DATASET_VISION_MODEL' if judge else 'SPUR_VISION_MODEL') or 'spur-vision'}
+        return {'judge':judge,'server_ai_available':bool(len(os.getenv('AUDITFORGE_DATASET_AI_CODE',''))>=16 and os.getenv('AUDITFORGE_DATASET_SPUR_KEY')) if judge else role_for(request)=='admin' and os.getenv('AUDITFORGE_ALLOW_AI')=='1' and bool(os.getenv('SPUR_API_KEY')),'server_vision_available':bool(len(os.getenv('AUDITFORGE_DATASET_AI_CODE',''))>=16 and os.getenv('AUDITFORGE_DATASET_VISION_KEY')) if judge else role_for(request)=='admin' and os.getenv('AUDITFORGE_ALLOW_AI')=='1' and bool(os.getenv('SPUR_VISION_API_KEY') or os.getenv('SPUR_API_KEY')),'text_model':os.getenv('AUDITFORGE_DATASET_SPUR_MODEL' if judge else 'SPUR_MODEL') or 'spur-chat-large','vision_model':os.getenv('AUDITFORGE_DATASET_VISION_MODEL' if judge else 'SPUR_VISION_MODEL') or 'spur-vision'}
     @app.post('/api/dataset/batch')
     def batch(request:Request,v:dict):
         try:
