@@ -60,8 +60,8 @@ def fingerprint(f):
     # Elapsed days are presentation, not a change in underlying evidence.
     message=re.sub(r'\b\d+ days overdue\b','overdue',f['message'])
     return hashlib.sha256(json.dumps([message,f['evidence']],sort_keys=True).encode()).hexdigest()
-def build(path,asof,web_docs=(),vision_docs=(),extra_docs=()):
-    extracted=extract(path); a=analyze(path,asof,extracted); docs=a['documents']; _,tables,_=extracted
+def build(path,asof,web_docs=(),vision_docs=(),extra_docs=(),*,extracted=None,extra_claims=()):
+    extracted=extract(path) if extracted is None else extracted; a=analyze(path,asof,extracted); docs=a['documents']; _,tables,_=extracted
     docs.extend(extra_docs); docs.extend(web_docs); docs.extend(vision_docs)
     # Narrow applicability checks: don't claim a generic design-source mention is a nonconformity.
     byid={d['id']:d for d in docs}; findings=a['findings']; covered=defaultdict(list)
@@ -234,7 +234,7 @@ def build(path,asof,web_docs=(),vision_docs=(),extra_docs=()):
                 before=len(findings);find('process',case['id']+' / '+title,' '.join(x['detail'] for x in flags),[e for x in flags for e in x['evidence']],'high' if clause=='8.5' else 'medium',clause)
                 if len(findings)>before:findings[-1]['case_id']=case['id']
     from continuous import checks, event_ledgers
-    claims_v4, findings_v4, deadlines = checks(tables,asof)
+    claims_v4, findings_v4, deadlines = checks(tables,asof,extra_claims=extra_claims)
     ledgers, event_findings = event_ledgers(tables,asof)
     findings_v4 += event_findings
     for check,subject,message,ev,sev,clause in findings_v4:

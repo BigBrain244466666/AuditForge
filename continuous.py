@@ -26,7 +26,7 @@ def month_end(value):
     if d:return d
     if re.fullmatch(r'\d{4}-\d{2}',value or ''):
         y,m=map(int,value.split('-'))
-        if 1<=m<=12:return date(y,m,calendar.monthrange(y,m)[1])
+        if 1<=y<=9999 and 1<=m<=12:return date(y,m,calendar.monthrange(y,m)[1])
     return None
 
 def facts(tables,asof):
@@ -54,17 +54,18 @@ def facts(tables,asof):
         add(r['entityid'],field,r['value'],e,r.get('scope','default'),start,end,'portable')
     return out
 
-def checks(tables,asof):
-    claims=facts(tables,asof); groups=defaultdict(list);out=[];deadlines=[]
+def checks(tables,asof,*,extra_claims=()):
+    claims=facts(tables,asof)+list(extra_claims); groups=defaultdict(list);out=[];deadlines=[]
     for f in claims:groups[(f['entity'].casefold(),f['field'],f['scope'].casefold())].append(f)
     for _,fs in sorted(groups.items()):
         f=fs[0];field=f['field'];entity=f['entity'];scope=f['scope'];check,clause,label=FIELDS[field];subject=f'{entity} / {label}'+(' / '+scope if scope!='default' else '')
         # Date values normalize timestamps, so equivalent representations never create conflicts.
         values={str(month_end(x['value'])) if field in DATE_FIELDS and month_end(x['value']) else ' '.join(x['value'].casefold().split()) for x in fs}
         ev=[x['evidence'] for x in fs]
+        caveat=' Includes user-mapped AI candidates; verify original source and scope.' if any(x.get('provenance') for x in fs) else ''
         portable=any(x['source']=='portable' for x in fs)
         if len(values)>1 and (portable or field in ('maintenancedue','supplierreviewdue')):
-            out.append((check,subject+' / conflicting assertions',f'{label}: active supplied records contain differing values ({"; ".join(sorted(values))}). Verify applicable version and scope; do not assume the newer file is authoritative.',ev,'high',clause))
+            out.append((check,subject+' / conflicting assertions',f'{label}: active supplied records contain differing values ({"; ".join(sorted(values))}). Verify applicable version and scope; do not assume the newer file is authoritative.'+caveat,ev,'high',clause))
         if field in DATE_FIELDS:
             for v in sorted(values):
                 due=month_end(v)
@@ -74,7 +75,7 @@ def checks(tables,asof):
             if len(values)==1 and (portable or field in ('maintenancedue','supplierreviewdue')):
                 due=month_end(next(iter(values)))
                 if due and due<asof:
-                    out.append((check,subject,f'{label} recorded as {due}, before assessment date. Confirm completion, applicability and current records; the date alone does not establish nonconformity.',ev,'medium',clause))
+                    out.append((check,subject,f'{label} recorded as {due}, before assessment date. Confirm completion, applicability and current records; the date alone does not establish nonconformity.'+caveat,ev,'medium',clause))
     return claims,out,sorted(deadlines,key=lambda x:(x['due'],x['subject']))
 
 def snapshot(a,reviewed,scan_reviews=None,tasks=None):

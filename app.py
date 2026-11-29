@@ -13,6 +13,10 @@ from product import case_evidence, grounded_checks, focused_paths, unique_web, c
 from reports import case_pdf
 from investigation import cases, reconstruct, trace
 from integrations import configured, website, vision, assist, extract_candidates, utc, WebsiteUnavailable
+# Vercel always serves the isolated synthetic, read-only judge workspace.
+if os.getenv('VERCEL')=='1':
+    from vercel_config import configure as configure_vercel
+    configure_vercel()
 BASE=Path(__file__).resolve().parent;load_dotenv(BASE/'.env');DATA=Path(os.getenv('AUDITFORGE_DATA',str(BASE/'data/fabieworks.zip'))).resolve();STORE=Path(os.getenv('AUDITFORGE_STATE',str(BASE/'private'))).resolve();STORE.mkdir(parents=True,exist_ok=True)
 # Public judge access is never enabled on the configured company archive or its database.
 # It gets a generated, known synthetic fixture and a separate state subdirectory.
@@ -69,7 +73,7 @@ def role_for(request):
 async def protect(request:Request,call_next):
     request.state.role=role_for(request)
     try:
-        if int(request.headers.get('content-length','0'))>22_000_000:return JSONResponse({'detail':'Request too large'},413)
+        if int(request.headers.get('content-length','0'))>(4_000_000 if request.url.path.startswith('/api/dataset/') else 22_000_000):return JSONResponse({'detail':'Request too large'},413)
     except ValueError:return JSONResponse({'detail':'Invalid length'},400)
     if request.method not in ('GET','HEAD','OPTIONS') and request.url.path.startswith('/api/'):
         origin=request.headers.get('origin')
@@ -79,7 +83,7 @@ async def protect(request:Request,call_next):
     if JUDGE and request.url.path.startswith('/api/') and request.method not in ('GET','HEAD','OPTIONS'):
         if request.url.path in ('/api/website','/api/vision','/api/extract-facts'):
             return JSONResponse({'detail':'External processing is disabled in the synthetic judge sandbox.'},403)
-        if not JUDGE_WRITES and request.url.path not in ('/api/login','/api/judge-login','/api/logout','/api/plan','/api/compare','/api/assist'):
+        if not JUDGE_WRITES and not request.url.path.startswith('/api/dataset/') and request.url.path not in ('/api/login','/api/judge-login','/api/logout','/api/plan','/api/compare','/api/assist'):
             return JSONResponse({'detail':'Public judge sandbox is read-only. Explore, simulate and export; use a private workspace for saved changes.'},403)
     r=await call_next(request);r.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'"});
     if PROD:r.headers['Strict-Transport-Security']='max-age=31536000'
@@ -671,3 +675,7 @@ def record_template():
 @app.get('/api/event-template')
 def event_template():
     return Response('Case ID,Event type,Event date,Entity ID,Scope,Note\n',media_type='text/csv',headers={'Content-Disposition':'attachment; filename="auditforge-event-template.csv"'})
+
+# Isolated stateless upload workspace; never changes the company database.
+from general_dataset import register as register_dataset
+register_dataset(app,SECRET,JUDGE,PROD,role_for,cookie_name)

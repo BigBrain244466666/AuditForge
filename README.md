@@ -1,3 +1,7 @@
+# AuditForge v5.0 — Dataset Studio
+
+**New:** upload a company ZIP directly from the browser, analyze supported records, inspect evidence and opt into Spur AI. See [Dataset Studio guide](DATASET_STUDIO.md) and [v5 validation](VALIDATION_V5.md). Existing company workflows remain available below.
+
 > **Judge hosting & responsive polish:** [Free Render deployment guide](HOST_FREE.md). Use `python public_judge.py` for an isolated HTTPS read-only cloud demo; never deploy the private dataset publicly.
 
 > **Cross-platform app update:** see [CROSS_PLATFORM.md](CROSS_PLATFORM.md) for installable browser access on Android, Windows, Linux, macOS and iOS.
