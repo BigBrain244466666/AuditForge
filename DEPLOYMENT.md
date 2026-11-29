@@ -1,3 +1,9 @@
+> **New: free Render judge demo:** see [HOST_FREE.md](HOST_FREE.md) for the one-service deployment. The launcher generates synthetic records and never opens the configured company workspace.
+
+# V4.2 judge preview
+
+For public passwordless access, deploy the isolated synthetic preview described in [V42_GUIDE.md](V42_GUIDE.md). Do not expose the company workspace through passwordless access. The original private deployment instructions follow.
+
 # Deployment & submission
 
 Do not publish the Avonbrook archive or derived private records to the public internet. The organizer slide asks for a published website, GitHub repo, a 2–3 minute video and easy admin/client login. A published **login page** can be public; the private workspace should be available only to approved judges. Confirm hosting/data handling with the organizer. Do not put judge passwords in a public README or video.

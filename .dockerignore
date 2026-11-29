@@ -27,3 +27,9 @@ reports
 *.mp4
 auditforge-*-report.md
 auditforge-case*.md
+
+# Required public application artwork (not company evidence)
+!static/pwa/icon-192.png
+!static/pwa/icon-512.png
+!static/pwa/icon-180.png
+!static/pwa/icon-maskable.png

@@ -1,13 +1,17 @@
-# AuditForge v4.1 — Living Quality Intelligence
+> **Judge hosting & responsive polish:** [Free Render deployment guide](HOST_FREE.md). Use `python public_judge.py` for an isolated HTTPS read-only cloud demo; never deploy the private dataset publicly.
+
+> **Cross-platform app update:** see [CROSS_PLATFORM.md](CROSS_PLATFORM.md) for installable browser access on Android, Windows, Linux, macOS and iOS.
+
+# AuditForge v4.2 — Living Quality Intelligence
 
 **K-Dub Hacks 2026, Track 3 / Track B: Audit-Ready, Faster**
 
 AuditForge turns a small manufacturer's scattered files into a traceable quality-management workspace. It combines deterministic checks, a relationship graph, a constrained remediation planner and human review. It is not a certification system. It uses original summaries of ISO 9001:2015 topics and does not reproduce the copyrighted standard.
 
 
-## Competition release: v4.1
+## Competition release: v4.2
 
-V4.1 adds reviewer-controlled evidence archiving, restoration, supersession, workspace-scoped sessions, readable review targets and report refinements. See [V41_GUIDE.md](V41_GUIDE.md) and [VALIDATION_V41.md](VALIDATION_V41.md). V4.0 introduced portable structured assertions and event ledgers for independent manufacturers, deadline/change checkpoints, guided corrective work with editable DOCX export, and a three-arm manual/GPT/AuditForge comparison workflow. See [V4_GUIDE.md](V4_GUIDE.md) for the exact demonstration and limitations, [UPGRADE.md](UPGRADE.md) for safe installation, and [VALIDATION_V4.md](VALIDATION_V4.md) for measured tests. Earlier design and validation documents remain as historical records. No sponsor dataset or keys are distributed. Keep the repository private until sharing permission is confirmed.
+V4.2 introduces a simplified task-first dashboard, guided walkthrough, searchable tools, and explicitly isolated passwordless synthetic judge preview. See [V42_GUIDE.md](V42_GUIDE.md) and [VALIDATION_V42.md](VALIDATION_V42.md). V4.1 adds reviewer-controlled evidence archiving, restoration, supersession, workspace-scoped sessions, readable review targets and report refinements. See [V41_GUIDE.md](V41_GUIDE.md) and [VALIDATION_V41.md](VALIDATION_V41.md). V4.0 introduced portable structured assertions and event ledgers for independent manufacturers, deadline/change checkpoints, guided corrective work with editable DOCX export, and a three-arm manual/GPT/AuditForge comparison workflow. See [V4_GUIDE.md](V4_GUIDE.md) for the exact demonstration and limitations, [UPGRADE.md](UPGRADE.md) for safe installation, and [VALIDATION_V4.md](VALIDATION_V4.md) for measured tests. Earlier design and validation documents remain as historical records. No sponsor dataset or keys are distributed. Keep the repository private until sharing permission is confirmed.
 
 ## Upgrading an existing installation: read this first
 
@@ -17,7 +21,7 @@ Read **UPGRADE.md**. Overlay this release on your existing source directory with
 
 Requirements: Python 3.11–3.13, an internet connection for dependency installation, and the authorized **original** `fabieworks.zip` (not included). VS Code is optional. Node.js, a PostgreSQL server and an AI key are not needed for local operation.
 
-1. Extract `AuditForge_v4.1.zip` to a folder, e.g. `C:\Projects\AuditForge`.
+1. Extract `AuditForge_v4.2.zip` to a folder, e.g. `C:\Projects\AuditForge`.
 2. In that folder make a `data` directory and copy the sponsor's **unextracted** `fabieworks.zip` into it. Keep the dataset private.
 3. Open PowerShell in the project folder. Run:
 

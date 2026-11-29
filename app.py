@@ -14,7 +14,24 @@ from reports import case_pdf
 from investigation import cases, reconstruct, trace
 from integrations import configured, website, vision, assist, extract_candidates, utc, WebsiteUnavailable
 BASE=Path(__file__).resolve().parent;load_dotenv(BASE/'.env');DATA=Path(os.getenv('AUDITFORGE_DATA',str(BASE/'data/fabieworks.zip'))).resolve();STORE=Path(os.getenv('AUDITFORGE_STATE',str(BASE/'private'))).resolve();STORE.mkdir(parents=True,exist_ok=True)
+# Public judge access is never enabled on the configured company archive or its database.
+# It gets a generated, known synthetic fixture and a separate state subdirectory.
+JUDGE=os.getenv('AUDITFORGE_JUDGE_MODE')=='1'
+if JUDGE:
+    from synthetic_demo import create as create_judge_fixture
+    STORE=STORE/('judge-training-v42' if os.getenv('AUDITFORGE_JUDGE_WRITE')=='1' and os.getenv('AUDITFORGE_PRODUCTION')!='1' else 'judge-preview-v42');STORE.mkdir(parents=True,exist_ok=True)
+    DATA=STORE/'synthetic-judge.zip'
+    # Validate any existing fixture against a newly generated reference, not its name.
+    import tempfile
+    with tempfile.TemporaryDirectory() as temp:
+        expected=Path(temp)/'fixture.zip';create_judge_fixture(expected)
+        if DATA.exists():
+            with zipfile.ZipFile(DATA) as actual,zipfile.ZipFile(expected) as reference:
+                if sorted(actual.namelist())!=sorted(reference.namelist()) or any(actual.read(n)!=reference.read(n) for n in reference.namelist()):raise RuntimeError('Judge fixture is not the generated synthetic dataset. Use a fresh judge state directory.')
+        else:DATA.write_bytes(expected.read_bytes())
+    os.environ['AUDITFORGE_ALLOW_AI']='0'
 PROD=os.getenv('AUDITFORGE_PRODUCTION')=='1'; ADMIN=os.getenv('AUDITFORGE_ADMIN_PASSWORD','local-admin'); CLIENT=os.getenv('AUDITFORGE_CLIENT_PASSWORD','local-client'); SECRET=os.getenv('AUDITFORGE_SECRET') or secrets.token_hex(32)
+JUDGE_WRITES=JUDGE and not PROD and os.getenv('AUDITFORGE_JUDGE_WRITE')=='1'
 if PROD and (ADMIN=='local-admin' or CLIENT=='local-client' or len(ADMIN)<12 or len(CLIENT)<12 or ADMIN==CLIENT or len(os.getenv('AUDITFORGE_SECRET',''))<32):raise RuntimeError('Production requires distinct strong role passwords and stable session secret.')
 if PROD and not re.fullmatch(r'https://[A-Za-z0-9.-]+(?::[0-9]+)?',os.getenv('AUDITFORGE_PUBLIC_URL','')):raise RuntimeError('Set AUDITFORGE_PUBLIC_URL to the exact HTTPS origin.')
 app=FastAPI(title='AuditForge',docs_url=None,redoc_url=None,openapi_url=None); lock=threading.RLock(); cache={}; db_lock=threading.Lock()
@@ -38,8 +55,8 @@ def log(actor,action,target):
 def workspace_key():
     return hashlib.sha256(str(STORE).encode()).hexdigest()[:16]
 def cookie_name():return 'af_session_'+workspace_key()
-def company_name():return os.getenv('AUDITFORGE_COMPANY','Avonbrook Precision Works')[:100]
-def synthetic_workspace():return 'synthetic' in company_name().casefold() or 'demo only' in company_name().casefold()
+def company_name():return 'Synthetic Works · Judge sandbox' if JUDGE else os.getenv('AUDITFORGE_COMPANY','Avonbrook Precision Works')[:100]
+def synthetic_workspace():return JUDGE or 'synthetic' in company_name().casefold() or 'demo only' in company_name().casefold()
 def token(role):
     payload=f'{role}.{int(time.time())+43200}.{secrets.token_hex(10)}';return payload+'.'+hmac.new(SECRET.encode(),(workspace_key()+'.'+payload).encode(),'sha256').hexdigest()
 def role_for(request):
@@ -58,7 +75,12 @@ async def protect(request:Request,call_next):
         origin=request.headers.get('origin')
         if origin and origin not in ([os.getenv('AUDITFORGE_PUBLIC_URL')] if PROD else [str(request.base_url).rstrip('/'),os.getenv('AUDITFORGE_PUBLIC_URL')]):return JSONResponse({'detail':'Cross-origin write denied'},403)
         if 'application/json' not in request.headers.get('content-type',''):return JSONResponse({'detail':'JSON required'},415)
-    if request.url.path.startswith('/api/') and request.url.path not in ('/api/login','/api/session') and not request.state.role:return JSONResponse({'detail':'Login required'},401)
+    if request.url.path.startswith('/api/') and request.url.path not in ('/api/login','/api/session','/api/judge-login') and not request.state.role:return JSONResponse({'detail':'Login required'},401)
+    if JUDGE and request.url.path.startswith('/api/') and request.method not in ('GET','HEAD','OPTIONS'):
+        if request.url.path in ('/api/website','/api/vision','/api/extract-facts'):
+            return JSONResponse({'detail':'External processing is disabled in the synthetic judge sandbox.'},403)
+        if not JUDGE_WRITES and request.url.path not in ('/api/login','/api/judge-login','/api/logout','/api/plan','/api/compare','/api/assist'):
+            return JSONResponse({'detail':'Public judge sandbox is read-only. Explore, simulate and export; use a private workspace for saved changes.'},403)
     r=await call_next(request);r.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'"});
     if PROD:r.headers['Strict-Transport-Security']='max-age=31536000'
     return r
@@ -66,6 +88,7 @@ class Login(BaseModel):role:str;password:str=Field(max_length=300)
 failed={};auth_lock=threading.Lock()
 @app.post('/api/login')
 def login(v:Login,request:Request,response:Response):
+    if JUDGE:raise HTTPException(403,'Use the judge role buttons in this synthetic sandbox.')
     ip=request.client.host if request.client else 'unknown'
     with auth_lock:
         now=time.monotonic(); rec=[t for t in failed.get(ip,[]) if now-t<60];failed[ip]=rec
@@ -74,12 +97,31 @@ def login(v:Login,request:Request,response:Response):
         if not ok:rec.append(now);raise HTTPException(401,'Invalid credentials')
         failed.pop(ip,None)
     response.set_cookie(cookie_name(),token(v.role),httponly=True,samesite='strict',secure=PROD,max_age=43200);log(v.role,'login','session');return {'role':v.role}
+class JudgeLogin(BaseModel):role:str
+@app.post('/api/judge-login')
+def judge_login(v:JudgeLogin,request:Request,response:Response):
+    if not JUDGE:raise HTTPException(404,'Judge access is not enabled for this workspace.')
+    if v.role not in ('admin','client'):raise HTTPException(400,'Invalid role')
+    # No shared public write state: only local opt-in training mode saves decisions.
+    response.set_cookie(cookie_name(),token(v.role),httponly=True,samesite='strict',secure=PROD,max_age=43200)
+    if JUDGE_WRITES:log(v.role,'judge_login','session')
+    return {'role':v.role}
 @app.post('/api/logout')
 def logout(response:Response):response.delete_cookie(cookie_name());return {'ok':True}
 @app.get('/api/session')
-def session(request:Request):return {'role':request.state.role,'production':PROD,'company':company_name(),'workspace':workspace_key(),'synthetic':synthetic_workspace(),'ai_configured':configured(),'vision_configured':configured() and bool(os.getenv('SPUR_VISION_MODEL'))}
+def session(request:Request):return {'role':request.state.role,'production':PROD,'company':company_name(),'workspace':workspace_key(),'synthetic':synthetic_workspace(),'judge':JUDGE,'judge_writes':JUDGE_WRITES,'ai_configured':configured(),'vision_configured':configured() and bool(os.getenv('SPUR_VISION_MODEL'))}
 @app.get('/')
 def home():return FileResponse(BASE/'static/index.html')
+# Public installation assets only. Never mount the private state or source archive.
+PWA_ASSETS={'manifest.webmanifest':'application/manifest+json','install.js':'text/javascript','icon-192.png':'image/png','icon-512.png':'image/png','icon-180.png':'image/png','icon-maskable.png':'image/png'}
+@app.get('/pwa/{asset}')
+def pwa_asset(asset:str):
+    if asset not in PWA_ASSETS:raise HTTPException(404,'Unknown installation asset')
+    return FileResponse(BASE/'static/pwa'/asset,media_type=PWA_ASSETS[asset])
+@app.get('/service-worker.js')
+def pwa_worker():
+    return FileResponse(BASE/'static/pwa/service-worker.js',media_type='text/javascript',headers={'Service-Worker-Allowed':'/'})
+
 def admin(request):
     if request.state.role!='admin':raise HTTPException(403,'Reviewer permission required')
 def datecheck(as_of):
@@ -140,7 +182,7 @@ def assessment(as_of:date=date(2026,11,27)):
         clauses.append({**c,'active':len(active),'stamp':stamp,'review':r if valid else None,'display_status':r['state'] if valid else c['status']})
     docs=[{**{k:v for k,v in d.items() if k!='blocks'},'block_count':len(d['blocks'])} for d in a['documents'] if d['status']!='restricted']; counts={}
     for d in a['documents']:counts[d['status']]=counts.get(d['status'],0)+1
-    return {'as_of':a['as_of'],'documents':docs,'counts':counts,'findings':fs,'clauses':clauses,'errors':a['errors'],'graph_counts':{'nodes':len(a['graph']['nodes']),'edges':len(a['graph']['edges'])},'mappings':a['mappings'],'ai_configured':configured(),'cases':cases(a),'scan_reviews':scan_summary(a),'version':'4.1'}
+    return {'as_of':a['as_of'],'documents':docs,'counts':counts,'findings':fs,'clauses':clauses,'errors':a['errors'],'graph_counts':{'nodes':len(a['graph']['nodes']),'edges':len(a['graph']['edges'])},'mappings':a['mappings'],'ai_configured':configured(),'cases':cases(a),'scan_reviews':scan_summary(a),'version':'4.2'}
 @app.get('/api/evidence/{id}')
 def evidence(id:str,as_of:date=date(2026,11,27)):
     d=next((d for d in current(as_of)['documents'] if d['id']==id and d['status']!='restricted'),None)
@@ -533,6 +575,8 @@ monitor_lock=threading.Lock()
 
 def monitor_view(as_of):
     a=current(as_of);now=snapshot(a,decorate(a),get('scan_review'),get('task_v4'));prior=get('monitor').get('latest');old=prior.get('snapshot') if prior else None
+    if JUDGE and not JUDGE_WRITES:
+        baseline=date(2026,11,27);base=current(baseline);old=snapshot(base,decorate(base),{},{});prior={'at':'Synthetic demo baseline (2026-11-27)'}
     tasks=get('task_v4');due_tasks=[]
     for f in decorate(a):
         t=tasks.get(f['id'],{});due=t.get('due')

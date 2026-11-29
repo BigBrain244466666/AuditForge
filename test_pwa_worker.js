@@ -1,0 +1,7 @@
+/* Test worker policy without a browser or real company records. */
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const events={};let fail=false, calls=0;
+const self={location:{origin:'https://example.test'},addEventListener:(n,f)=>events[n]=f,skipWaiting:()=>Promise.resolve(),clients:{claim:()=>Promise.resolve()}};
+vm.runInNewContext(fs.readFileSync('static/pwa/service-worker.js','utf8'),{self,URL,Response,fetch:async(r,o)=>{calls++;assert.equal(o.cache,'no-store');if(fail)throw Error('offline');return new Response('live server');}});
+function event(path,method='GET',mode='navigate',origin='https://example.test') {let result;events.fetch({request:{url:origin+path,method,mode},respondWith:x=>result=x});return result;}
+(async()=>{for (const [p,m,mode,origin] of [['/api/assessment'],['/api/source/123'],['/api/case-pdf'],['/api/login','POST'],['/','POST'],['/','GET','cors'],['/','GET','navigate','https://other.test'],['/pwa/icon-192.png']]) assert.equal(event(p,m,mode,origin),undefined);assert.equal(calls,0);assert.equal(await (await event('/')).text(),'live server');fail=true;const r=await event('/');assert.equal(r.status,503);assert.match(await r.text(),/No company documents or edits/);assert.equal(r.headers.get('Cache-Control'),'no-store');assert.equal(calls,2);console.log('PASS: eight bypass scenarios, network-only navigation and offline fallback');})().catch(e=>{console.error(e);process.exitCode=1;});

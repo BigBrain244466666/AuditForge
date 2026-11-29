@@ -22,7 +22,8 @@ def case_pdf(case, paths):
     def table(rows,widths):
         t=Table(rows,colWidths=widths,repeatRows=1,hAlign='LEFT');t.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('LEFTPADDING',(0,0),(-1,-1),8),('RIGHTPADDING',(0,0),(-1,-1),8),('TOPPADDING',(0,0),(-1,-1),6),('BOTTOMPADDING',(0,0),(-1,-1),6),('LINEBELOW',(0,0),(-1,-1),.5,LINE),('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.white,colors.HexColor('#f3f7f8')]),('BACKGROUND',(0,0),(-1,0),colors.HexColor('#e5efef'))]));return t
     story.extend([p('PRIVATE QUALITY WORKSPACE  /  INVESTIGATION BRIEF','LabelAF'),p(case.get('title',case['id']),'TitleAF'),p('Assessment date: '+case['as_of'],'SmallAF'),p(case['notice'],'SmallAF')]);section('Executive summary')
-    story.append(p(f"{len(case['events'])} dated events | {len(case['flags'])} review observations | {len(case['actions'])} proposed actions"))
+    def counted(items, label):return f'{len(items)} {label}'+('' if len(items)==1 else 's')
+    story.append(p(' | '.join([counted(case['events'],'dated event'),counted(case['flags'],'review observation'),counted(case['actions'],'proposed action')])))
     for f in case['facts']:story.extend([p(f['label']+': '+f['value']),p(f['detail']+' ['+cite(f['evidence'])+']','SmallAF')])
     story.append(p('Decision status: investigation candidate. Root cause, conformity and closure require review of original evidence.'))
     section('Priority observations')

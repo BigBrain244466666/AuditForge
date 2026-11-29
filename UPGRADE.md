@@ -1,3 +1,7 @@
+# V4.2 upgrade
+
+Overlay v4.2 after stopping all servers and backing up your project/state. Keep `.env`, `.git`, `data/`, `.venv/`, and `private*/`. No new dependencies. Restart normally; one-click access is available only in the separate synthetic judge launcher. See [V42_GUIDE.md](V42_GUIDE.md). The older v4.1 migration details below remain relevant.
+
 # Upgrade to AuditForge v4.1
 
 1. Stop **both** Uvicorn servers (ports 8000 and 8001), scan processing and the optional monitoring worker. Privately back up your existing project and any external state directories. Do not delete or replace your data or state.
